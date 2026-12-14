@@ -129,42 +129,51 @@ fun ChatScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (isStreaming) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF6EC49C)))
+            Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                         }
-                        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                },
-                actions = {
-                    TextButton(
-                        onClick = onToggleApprovalGate,
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) {
-                        Text(
-                            text = if (approvalGate) "审批" else "自动",
-                            fontSize = 11.5.sp,
-                            color = if (approvalGate) Color(0xFFD9A966) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(
-                        onClick = { showChangesDialog = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) {
-                        Text("± ${changedFiles.size}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "设置", modifier = Modifier.size(20.dp))
-                    }
-                },
-            )
+                    },
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (isStreaming) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF6EC49C)))
+                            }
+                            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                    actions = {
+                        TextButton(
+                            onClick = onToggleApprovalGate,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Text(
+                                text = if (approvalGate) "审批" else "自动",
+                                fontSize = 11.5.sp,
+                                color = if (approvalGate) Color(0xFFD9A966) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = { showChangesDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Text("± ${changedFiles.size}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                        }
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(Icons.Rounded.Settings, contentDescription = "设置", modifier = Modifier.size(20.dp))
+                        }
+                    },
+                )
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
         },
         bottomBar = {
             Column(
@@ -630,31 +639,62 @@ fun ChatScreen(
                                 }
                             }
 
-                            // 6. Rich Markdown Body
-                            if (msg.text.isNotBlank()) {
-                                MarkdownText(
-                                    markdown = msg.text,
-                                    fontSize = bodyFontSize,
-                                    codeWrap = settings.codeWrap,
-                                    onClickFileRef = onClickFileRef,
-                                )
-                            }
-
-                            // 7. Copy & Fork Footer Actions
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            // 6. Rich Markdown Body + compact icon footer tightly grouped
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 if (msg.text.isNotBlank()) {
-                                    TextButton(
-                                        onClick = { clipboard.setText(AnnotatedString(msg.text)) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    ) {
-                                        Text("复制", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    MarkdownText(
+                                        markdown = msg.text,
+                                        fontSize = bodyFontSize,
+                                        codeWrap = settings.codeWrap,
+                                        onClickFileRef = onClickFileRef,
+                                    )
+                                }
+
+                                // 7. Copy & Fork Icon Footer Actions
+                                var copied by remember(msg.id) { mutableStateOf(false) }
+                                LaunchedEffect(copied) {
+                                    if (copied) {
+                                        kotlinx.coroutines.delay(1200)
+                                        copied = false
                                     }
                                 }
-                                TextButton(
-                                    onClick = { onForkAt(idx) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("分支", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (msg.text.isNotBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .clickable {
+                                                    clipboard.setText(AnnotatedString(msg.text))
+                                                    copied = true
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                                contentDescription = "复制",
+                                                modifier = Modifier.size(15.dp),
+                                                tint = if (copied) Color(0xFF6EC49C) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .clickable { onForkAt(idx) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CallSplit,
+                                            contentDescription = "创建分支",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                        )
+                                    }
                                 }
                             }
                         }
