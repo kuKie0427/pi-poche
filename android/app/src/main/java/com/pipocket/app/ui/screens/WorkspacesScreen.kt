@@ -12,6 +12,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -203,7 +204,7 @@ fun WorkspacesScreen(
                     p.contains(q, ignoreCase = true) ||
                         sessionsByProject[p].orEmpty().any { it.title.contains(q, ignoreCase = true) }
                 }
-                items(visibleProjects, key = { it }) { projectPath ->
+                itemsIndexed(visibleProjects, key = { idx, p -> "$idx:$p" }) { _, projectPath ->
                     val projectName = projectPath.substringAfterLast('/').ifEmpty { "/" }
                     val isExpanded = if (q.isNotEmpty()) true else collapsedProjects[projectPath] != true
                     val allSessions = sessionsByProject[projectPath].orEmpty()

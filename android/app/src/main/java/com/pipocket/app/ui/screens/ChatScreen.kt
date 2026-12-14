@@ -95,8 +95,10 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     var draftField by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
-    if (draftField.text != draft) {
-        draftField = TextFieldValue(draft, TextRange(draft.length))
+    LaunchedEffect(draft) {
+        if (draftField.text != draft) {
+            draftField = TextFieldValue(draft, TextRange(draft.length))
+        }
     }
     fun setDraftAtEnd(next: String) {
         draftField = TextFieldValue(next, TextRange(next.length))
@@ -221,7 +223,7 @@ fun ChatScreen(
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            items(matched, key = { "${it.source}:${it.name}" }) { cmd ->
+                            itemsIndexed(matched, key = { idx, it -> "$idx:${it.source}:${it.name}" }) { _, cmd ->
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -264,7 +266,7 @@ fun ChatScreen(
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        items(fileSuggestions, key = { it }) { file ->
+                        itemsIndexed(fileSuggestions, key = { idx, f -> "$idx:$f" }) { _, file ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

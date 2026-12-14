@@ -168,7 +168,11 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
             relay.latestSeq.collect { seq -> _ui.update { it.copy(latestSeq = seq) } }
         }
         viewModelScope.launch {
-            relay.incoming.collect { obj -> handleHostMessage(obj) }
+            relay.incoming.collect { obj ->
+                runCatching { handleHostMessage(obj) }.onFailure { err ->
+                    showToast("消息解析异常: ${err.message}")
+                }
+            }
         }
     }
 
@@ -632,7 +636,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 val wsPath = obj["workspacePath"]?.jsonPrimitive?.content ?: return
                 val list = obj["sessions"]?.jsonArray?.mapNotNull { el ->
                     val o = el.jsonObject
-                    val updatedMs = o["updatedAt"]?.jsonPrimitive?.longOrNull
+                    val updatedMs = o["updatedAt"]?.jsonPrimitive?.doubleOrNull?.toLong()
                     SessionSummaryItem(
                         id = o["id"]?.jsonPrimitive?.content ?: return@mapNotNull null,
                         sessionFile = o["sessionFile"]?.jsonPrimitive?.contentOrNull,
