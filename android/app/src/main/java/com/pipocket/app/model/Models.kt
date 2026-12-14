@@ -78,6 +78,13 @@ data class PendingApproval(
     val command: String,
 )
 
+data class PendingImageAttachment(
+    val id: String,
+    val name: String,
+    val base64Data: String,
+    val mimeType: String = "image/jpeg",
+)
+
 sealed interface InlinePreview {
     data class FilePreview(val path: String, val content: String, val truncated: Boolean, val totalLines: Int) : InlinePreview
     data class ImagePreview(val caption: String, val base64Data: String, val mimeType: String = "image/png") : InlinePreview

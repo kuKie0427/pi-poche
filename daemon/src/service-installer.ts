@@ -10,7 +10,10 @@ export function installBackgroundService(cliScriptPath: string): string {
     const plistDir = path.join(os.homedir(), 'Library', 'LaunchAgents');
     fs.mkdirSync(plistDir, { recursive: true });
     const plistPath = path.join(plistDir, 'com.pipocket.daemon.plist');
-    const logPath = path.join(os.homedir(), '.pi-pocket', 'daemon.log');
+    const logDir = path.join(os.homedir(), '.pi-pocket');
+    fs.mkdirSync(logDir, { recursive: true });
+    const logPath = path.join(logDir, 'daemon.log');
+    const currentPath = process.env.PATH || '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin';
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -22,6 +25,12 @@ export function installBackgroundService(cliScriptPath: string): string {
     <string>${cliScriptPath}</string>
     <string>start</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>${currentPath}</string>
+    <key>HOME</key><string>${os.homedir()}</string>
+    <key>NODE_EXTRA_CA_CERTS</key><string>/etc/ssl/cert.pem</string>
+  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>StandardOutPath</key><string>${logPath}</string>

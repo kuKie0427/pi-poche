@@ -22,7 +22,12 @@ import {
   readWorkspaceFile,
   searchWorkspaceFiles,
 } from './workspace.js';
-import { listLocalPiSessions, PiRpcManager } from './pi-manager.js';
+import {
+  listLocalPiSessions,
+  PiRpcManager,
+  renameLocalPiSession,
+  trashLocalPiSession,
+} from './pi-manager.js';
 import { installBackgroundService } from './service-installer.js';
 
 const args = process.argv.slice(2);
@@ -176,6 +181,20 @@ if (cmd === 'start') {
               : { workspacePath: msg.workspacePath, sessionId: msg.sessionId, sessionFile: msg.sessionFile },
           );
           sendToPeer(peerId, { replyTo: msg.id, type: 'session_ready', ...res }, false);
+          break;
+        }
+        case 'session_rename': {
+          await piManager.setSessionName(msg.sessionId, msg.title);
+          renameLocalPiSession(msg.workspacePath, msg.sessionId, msg.title, msg.sessionFile);
+          const sessions = listLocalPiSessions(msg.workspacePath, piManager.getActiveSessionIds());
+          sendToPeer(peerId, { replyTo: msg.id, type: 'sessions_list_result', workspacePath: msg.workspacePath, sessions }, false);
+          break;
+        }
+        case 'session_delete': {
+          await piManager.closeSession(msg.sessionId);
+          trashLocalPiSession(msg.workspacePath, msg.sessionId, msg.sessionFile);
+          const sessions = listLocalPiSessions(msg.workspacePath, piManager.getActiveSessionIds());
+          sendToPeer(peerId, { replyTo: msg.id, type: 'sessions_list_result', workspacePath: msg.workspacePath, sessions }, false);
           break;
         }
         case 'session_prompt':

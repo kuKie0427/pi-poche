@@ -54,8 +54,10 @@ function parseSessionSummaryFromFile(
   let thinkingLevel: string | undefined;
 
   try {
-    const lines = fs.readFileSync(fullPath, 'utf8').split('\n').slice(0, 40);
-    for (const line of lines) {
+    const allLines = fs.readFileSync(fullPath, 'utf8').split('\n');
+    const headLines = allLines.slice(0, 40);
+    const tailLines = allLines.length > 40 ? allLines.slice(-20) : [];
+    for (const line of [...headLines, ...tailLines]) {
       if (!line.trim()) continue;
       let parsed: any;
       try {
@@ -122,7 +124,9 @@ export function listLocalPiSessions(workspacePath: string, activeSessionIds: Set
   if (!workspacePath || workspacePath === '*') {
     let dirs: fs.Dirent[] = [];
     try {
-      dirs = fs.readdirSync(piSessionsRoot, { withFileTypes: true }).filter((d) => d.isDirectory());
+      dirs = fs
+        .readdirSync(piSessionsRoot, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && !d.name.startsWith('.'));
     } catch {
       return [];
     }
@@ -152,6 +156,54 @@ export function listLocalPiSessions(workspacePath: string, activeSessionIds: Set
   }
 
   return summaries.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function resolveSessionFile(workspacePath: string, sessionId: string, sessionFile?: string): string | null {
+  const piSessionsRoot = path.join(os.homedir(), '.pi', 'agent', 'sessions');
+  if (sessionFile && fs.existsSync(sessionFile)) {
+    const resolved = path.resolve(sessionFile);
+    if (resolved.startsWith(path.resolve(piSessionsRoot) + path.sep)) {
+      return resolved;
+    }
+  }
+  const wsDir = path.join(piSessionsRoot, encodePiSessionDir(workspacePath));
+  if (!fs.existsSync(wsDir)) return null;
+  const files = fs.readdirSync(wsDir).filter((f) => f.endsWith('.jsonl'));
+  const match = files.find((f) => f.includes(sessionId));
+  return match ? path.join(wsDir, match) : null;
+}
+
+export function renameLocalPiSession(
+  workspacePath: string,
+  sessionId: string,
+  title: string,
+  sessionFile?: string,
+): boolean {
+  const file = resolveSessionFile(workspacePath, sessionId, sessionFile);
+  if (!file) return false;
+  const entry = {
+    type: 'session_info',
+    id: `rename-${Date.now()}`,
+    parentId: null,
+    timestamp: new Date().toISOString(),
+    name: title.trim(),
+  };
+  fs.appendFileSync(file, `\n${JSON.stringify(entry)}\n`, 'utf8');
+  return true;
+}
+
+export function trashLocalPiSession(
+  workspacePath: string,
+  sessionId: string,
+  sessionFile?: string,
+): boolean {
+  const file = resolveSessionFile(workspacePath, sessionId, sessionFile);
+  if (!file) return false;
+  const trashDir = path.join(os.homedir(), '.pi', 'agent', 'sessions', '.trash');
+  fs.mkdirSync(trashDir, { recursive: true });
+  const dest = path.join(trashDir, `${Date.now()}_${path.basename(file)}`);
+  fs.renameSync(file, dest);
+  return true;
 }
 
 export class PiRpcManager {
@@ -462,6 +514,23 @@ export class PiRpcManager {
     const s = this.requireSession(sessionId);
     const resp = await this.sendRpc(s, { type: 'get_commands' });
     return resp?.data?.commands ?? [];
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    this.sessions.delete(sessionId);
+    try {
+      s.proc.kill('SIGTERM');
+    } catch {}
+  }
+
+  async setSessionName(sessionId: string, name: string): Promise<void> {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    try {
+      await this.sendRpc(s, { type: 'set_session_name', name });
+    } catch {}
   }
 
   shutdownAll(): void {

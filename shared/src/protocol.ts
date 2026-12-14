@@ -124,6 +124,8 @@ export type ClientToHostMessage =
       name?: string;
     }
   | { id: string; type: 'session_open'; workspacePath: string; sessionId: string; sessionFile?: string }
+  | { id: string; type: 'session_rename'; workspacePath: string; sessionId: string; sessionFile?: string; title: string }
+  | { id: string; type: 'session_delete'; workspacePath: string; sessionId: string; sessionFile?: string }
   | { id: string; type: 'session_fork'; sessionId: string; entryId: string }
   | {
       id: string;

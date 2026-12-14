@@ -1,9 +1,12 @@
 package com.pipocket.app.viewmodel
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import java.io.ByteArrayOutputStream
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pipocket.app.crypto.E2eeCrypto
@@ -57,6 +60,8 @@ data class PiPocketUiState(
     val availableThinkingLevels: List<String> = listOf("off", "low", "medium", "high"),
     val telemetry: SessionTelemetryItem = SessionTelemetryItem(),
     val messages: List<ChatMessage> = emptyList(),
+    val draftsBySession: Map<String, String> = emptyMap(),
+    val pendingImages: List<PendingImageAttachment> = emptyList(),
     val isStreaming: Boolean = false,
     val approvalGate: Boolean = false,
     val pendingApproval: PendingApproval? = null,
@@ -91,6 +96,29 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
 
     private val _ui = MutableStateFlow(PiPocketUiState())
     val ui: StateFlow<PiPocketUiState> = _ui.asStateFlow()
+    private var isAppInForeground: Boolean = true
+    private var lastStatusNotifText: String = ""
+
+    fun setAppForeground(inForeground: Boolean) {
+        val wasBg = !isAppInForeground
+        isAppInForeground = inForeground
+        if (inForeground && wasBg && relay.state.value == ConnectionState.CONNECTED) {
+            val active = _ui.value.activeSession
+            if (active != null && _ui.value.route is ScreenRoute.Chat) {
+                sendCmd("session_open") {
+                    put("workspacePath", active.workspacePath)
+                    put("sessionId", active.id)
+                    active.sessionFile?.let { f -> put("sessionFile", f) }
+                }
+            }
+        }
+    }
+
+    private fun updateLiveStatus(text: String) {
+        if (text == lastStatusNotifText) return
+        lastStatusNotifText = text
+        RelayForegroundService.updateStatus(getApplication(), text)
+    }
 
     init {
         viewModelScope.launch {
@@ -116,10 +144,23 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             relay.state.collect { conn ->
                 _ui.update { it.copy(connectionState = conn) }
-                if (conn == ConnectionState.CONNECTED) {
-                    browseDirectory(_ui.value.currentFsPath)
-                    loadAllSessions()
-                    _ui.value.projects.forEach { loadSessions(it) }
+                when (conn) {
+                    ConnectionState.CONNECTED -> {
+                        updateLiveStatus("已连接")
+                        browseDirectory(_ui.value.currentFsPath)
+                        loadAllSessions()
+                        _ui.value.projects.forEach { loadSessions(it) }
+                        val active = _ui.value.activeSession
+                        if (active != null && _ui.value.route is ScreenRoute.Chat) {
+                            sendCmd("session_open") {
+                                put("workspacePath", active.workspacePath)
+                                put("sessionId", active.id)
+                                active.sessionFile?.let { f -> put("sessionFile", f) }
+                            }
+                        }
+                    }
+                    ConnectionState.CONNECTING -> updateLiveStatus("正在连接中继…")
+                    ConnectionState.DISCONNECTED -> updateLiveStatus("等待重连…")
                 }
             }
         }
@@ -294,29 +335,140 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
         showToast("已创建分支会话")
     }
 
+    fun updateDraft(sessionId: String, text: String) {
+        _ui.update { cur ->
+            cur.copy(draftsBySession = cur.draftsBySession + (sessionId to text))
+        }
+    }
+
+    fun attachImageUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolver = getApplication<Application>().contentResolver
+            val added = mutableListOf<PendingImageAttachment>()
+            for (uri in uris) {
+                runCatching {
+                    val raw = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
+                    val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching
+                    val maxDim = 1920
+                    val scaled = if (bmp.width > maxDim || bmp.height > maxDim) {
+                        val ratio = maxDim.toFloat() / maxOf(bmp.width, bmp.height).toFloat()
+                        Bitmap.createScaledBitmap(
+                            bmp,
+                            (bmp.width * ratio).toInt().coerceAtLeast(1),
+                            (bmp.height * ratio).toInt().coerceAtLeast(1),
+                            true,
+                        )
+                    } else bmp
+                    val out = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    var name = "image.jpg"
+                    resolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (cursor.moveToFirst() && idx >= 0) name = cursor.getString(idx)
+                    }
+                    added.add(
+                        PendingImageAttachment(
+                            id = "img-${System.currentTimeMillis()}-${added.size}",
+                            name = name,
+                            base64Data = b64,
+                            mimeType = "image/jpeg",
+                        ),
+                    )
+                }
+            }
+            if (added.isNotEmpty()) {
+                _ui.update { it.copy(pendingImages = it.pendingImages + added) }
+            }
+        }
+    }
+
+    fun removePendingImage(id: String) {
+        _ui.update { cur ->
+            cur.copy(pendingImages = cur.pendingImages.filterNot { it.id == id })
+        }
+    }
+
+    fun renameSession(session: SessionSummaryItem, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        _ui.update { cur ->
+            val updatedList = cur.sessionsByProject[session.workspacePath].orEmpty().map { s ->
+                if (s.id == session.id) s.copy(title = trimmed) else s
+            }
+            cur.copy(
+                sessionsByProject = cur.sessionsByProject + (session.workspacePath to updatedList),
+                activeSession = if (cur.activeSession?.id == session.id) cur.activeSession.copy(title = trimmed) else cur.activeSession,
+            )
+        }
+        sendCmd("session_rename") {
+            put("workspacePath", session.workspacePath)
+            put("sessionId", session.id)
+            session.sessionFile?.let { f -> put("sessionFile", f) }
+            put("title", trimmed)
+        }
+        showToast("已重命名会话")
+    }
+
+    fun deleteSession(session: SessionSummaryItem) {
+        _ui.update { cur ->
+            val updatedList = cur.sessionsByProject[session.workspacePath].orEmpty().filterNot { it.id == session.id }
+            cur.copy(
+                sessionsByProject = cur.sessionsByProject + (session.workspacePath to updatedList),
+            )
+        }
+        sendCmd("session_delete") {
+            put("workspacePath", session.workspacePath)
+            put("sessionId", session.id)
+            session.sessionFile?.let { f -> put("sessionFile", f) }
+        }
+        showToast("已移入废纸篓")
+    }
+
     fun sendPrompt(text: String, imageBase64: String? = null, imageMime: String = "image/png") {
         val session = _ui.value.activeSession ?: return
+        val pending = _ui.value.pendingImages
+        val allImages = buildList {
+            if (imageBase64 != null) {
+                add(PendingImageAttachment("inline-${System.currentTimeMillis()}", "图片附件", imageBase64, imageMime))
+            }
+            addAll(pending)
+        }
+        val cleanText = text.trim()
+        if (cleanText.isEmpty() && allImages.isEmpty()) return
+
         val streaming = _ui.value.isStreaming
         val userMsg = ChatMessage(
             id = "u-${System.currentTimeMillis()}",
             isUser = true,
-            text = text,
+            text = cleanText.ifEmpty { "[图片]" },
             queued = streaming,
-            previews = if (imageBase64 != null) listOf(InlinePreview.ImagePreview("图片附件", imageBase64, imageMime)) else emptyList(),
+            previews = allImages.map { InlinePreview.ImagePreview(it.name, it.base64Data, it.mimeType) },
         )
-        _ui.update { it.copy(messages = it.messages + userMsg, isStreaming = true) }
+        _ui.update {
+            it.copy(
+                messages = it.messages + userMsg,
+                isStreaming = true,
+                pendingImages = emptyList(),
+                draftsBySession = it.draftsBySession - session.id,
+            )
+        }
+        updateLiveStatus("正在处理请求…")
 
         sendCmd("session_prompt") {
             put("sessionId", session.id)
-            put("message", text)
+            put("message", cleanText.ifEmpty { "请查看附带的图片" })
             if (streaming) put("streamingBehavior", "steer")
-            if (imageBase64 != null) {
+            if (allImages.isNotEmpty()) {
                 put("images", buildJsonArray {
-                    add(buildJsonObject {
-                        put("type", "image")
-                        put("data", imageBase64)
-                        put("mimeType", imageMime)
-                    })
+                    allImages.forEach { img ->
+                        add(buildJsonObject {
+                            put("type", "image")
+                            put("data", img.base64Data)
+                            put("mimeType", img.mimeType)
+                        })
+                    }
                 })
             }
         }
@@ -595,7 +747,10 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                     command = obj["command"]?.jsonPrimitive?.content ?: "",
                 )
                 _ui.update { it.copy(pendingApproval = req) }
-                RelayForegroundService.notifyAlert(getApplication(), "需要 Bash 执行审批", req.command.take(80))
+                updateLiveStatus("等待 Bash 审批")
+                if (!isAppInForeground) {
+                    RelayForegroundService.notifyAlert(getApplication(), "需要 Bash 执行审批", req.command.take(80))
+                }
             }
             "http_tunnel_response" -> {
                 val tunnelId = obj["tunnelId"]?.jsonPrimitive?.content ?: return
@@ -845,7 +1000,11 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                     }
                     cur.copy(isStreaming = false, messages = list)
                 }
-                RelayForegroundService.notifyAlert(getApplication(), "Pi Poche", "当前轮次已完成")
+                updateLiveStatus("已连接")
+                if (!isAppInForeground) {
+                    val title = _ui.value.activeSession?.title ?: "Pi Poche"
+                    RelayForegroundService.notifyAlert(getApplication(), title, "当前轮次已完成")
+                }
             }
             "thinking_level_changed" -> {
                 val level = ev["level"]?.jsonPrimitive?.contentOrNull ?: return
@@ -862,6 +1021,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 when (evType) {
                     "thinking_start" -> {
                         if (thinkingStartMs == 0L) thinkingStartMs = System.currentTimeMillis()
+                        updateLiveStatus("正在思考…")
                         updateLastAssistant { msg ->
                             val existing = msg.thinking
                             msg.copy(
@@ -907,6 +1067,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                     "text_start" -> {
                         val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
                         thinkingStartMs = 0L
+                        updateLiveStatus("正在回复…")
                         updateLastAssistant { msg ->
                             val fixedThinking = msg.thinking?.let { t ->
                                 if (t.live) t.copy(live = false, duration = elapsed ?: t.duration) else t
@@ -935,6 +1096,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 val toolName = ev["toolName"]?.jsonPrimitive?.contentOrNull ?: "tool"
                 val args = ev["args"]?.jsonObject
                 val target = extractToolTarget(toolName, args)
+                updateLiveStatus("执行 $toolName…")
                 updateLastAssistant { msg ->
                     val isSkill = toolName == "read" && (target.endsWith("SKILL.md") || target.contains("/skills/"))
                     val skillName = target.substringBeforeLast("/SKILL.md").substringAfterLast('/')

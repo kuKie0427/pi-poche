@@ -22,26 +22,53 @@ class RelayForegroundService : Service() {
         const val NOTIFICATION_ID_STATUS = 1001
         private const val NOTIFICATION_ID_ALERT_BASE = 2000
 
-        fun notifyAlert(context: Context, title: String, message: String, idOffset: Int = 1) {
-            val mgr = context.getSystemService(NotificationManager::class.java)
-            val intent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        fun updateStatus(context: Context, statusText: String) {
+            runCatching {
+                val mgr = context.getSystemService(NotificationManager::class.java)
+                val intent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val pi = PendingIntent.getActivity(
+                    context,
+                    0,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val notif = NotificationCompat.Builder(context, CHANNEL_STATUS)
+                    .setContentTitle("Pi Poche")
+                    .setContentText(statusText)
+                    .setSmallIcon(android.R.drawable.stat_notify_sync)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setContentIntent(pi)
+                    .build()
+                mgr.notify(NOTIFICATION_ID_STATUS, notif)
             }
-            val pi = PendingIntent.getActivity(
-                context,
-                idOffset,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            val notif = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-                .setContentTitle(title)
-                .setContentText(message)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setAutoCancel(true)
-                .setContentIntent(pi)
-                .build()
-            mgr.notify(NOTIFICATION_ID_ALERT_BASE + idOffset, notif)
+        }
+
+        fun notifyAlert(context: Context, title: String, message: String, idOffset: Int = 1) {
+            runCatching {
+                val mgr = context.getSystemService(NotificationManager::class.java)
+                val intent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val pi = PendingIntent.getActivity(
+                    context,
+                    idOffset,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val notif = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+                    .setContentTitle(title)
+                    .setContentText(message)
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setDefaults(NotificationCompat.DEFAULT_ALL)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .build()
+                mgr.notify(NOTIFICATION_ID_ALERT_BASE + idOffset, notif)
+            }
         }
     }
 
@@ -67,9 +94,10 @@ class RelayForegroundService : Service() {
 
     private fun buildStatusNotification(text: String): Notification =
         NotificationCompat.Builder(this, CHANNEL_STATUS)
-            .setContentTitle("Pi Pocket")
+            .setContentTitle("Pi Poche")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .build()
 }

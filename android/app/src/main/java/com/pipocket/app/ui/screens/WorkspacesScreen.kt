@@ -5,8 +5,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,7 +32,7 @@ import com.pipocket.app.model.FsEntryItem
 import com.pipocket.app.model.SessionSummaryItem
 import com.pipocket.app.net.ConnectionState
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun WorkspacesScreen(
     hosts: List<PairedHostRecord>,
@@ -47,6 +49,8 @@ fun WorkspacesScreen(
     onAddProject: (String) -> Unit,
     onNewSession: (String) -> Unit,
     onOpenSession: (SessionSummaryItem) -> Unit,
+    onRenameSession: (SessionSummaryItem, String) -> Unit,
+    onDeleteSession: (SessionSummaryItem) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     var showHostSheet by remember { mutableStateOf(false) }
@@ -54,8 +58,15 @@ fun WorkspacesScreen(
     var showFolderPicker by remember { mutableStateOf(false) }
     var pairInput by remember { mutableStateOf("") }
     var pairError by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    var actionSession by remember { mutableStateOf<SessionSummaryItem?>(null) }
+    var renameSessionTarget by remember { mutableStateOf<SessionSummaryItem?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var deleteSessionTarget by remember { mutableStateOf<SessionSummaryItem?>(null) }
 
     val collapsedProjects = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedAllProjects = remember { mutableStateMapOf<String, Boolean>() }
 
     val activeHost = hosts.firstOrNull { it.hostId == activeHostId }
     val statusColor = when (connectionState) {
@@ -107,25 +118,52 @@ fun WorkspacesScreen(
         ) {
             // Top bar of Project-Session Tree with "+" to add new project
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "项目与会话",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    IconButton(
-                        onClick = {
-                            onBrowse(currentPath.ifBlank { "~" })
-                            showFolderPicker = true
-                        },
-                        modifier = Modifier.size(32.dp),
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = "新建项目", modifier = Modifier.size(20.dp))
+                        Text(
+                            "项目与会话",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        IconButton(
+                            onClick = {
+                                onBrowse(currentPath.ifBlank { "~" })
+                                showFolderPicker = true
+                            },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "新建项目", modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    if (projects.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("搜索项目或会话", fontSize = 12.5.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "清除", modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             }
@@ -160,10 +198,23 @@ fun WorkspacesScreen(
                     }
                 }
             } else {
-                items(projects, key = { it }) { projectPath ->
+                val q = searchQuery.trim()
+                val visibleProjects = if (q.isEmpty()) projects else projects.filter { p ->
+                    p.contains(q, ignoreCase = true) ||
+                        sessionsByProject[p].orEmpty().any { it.title.contains(q, ignoreCase = true) }
+                }
+                items(visibleProjects, key = { it }) { projectPath ->
                     val projectName = projectPath.substringAfterLast('/').ifEmpty { "/" }
-                    val isExpanded = collapsedProjects[projectPath] != true
-                    val sessions = sessionsByProject[projectPath].orEmpty()
+                    val isExpanded = if (q.isNotEmpty()) true else collapsedProjects[projectPath] != true
+                    val allSessions = sessionsByProject[projectPath].orEmpty()
+                    val filteredSessions = if (q.isEmpty() || projectPath.contains(q, ignoreCase = true)) {
+                        allSessions
+                    } else {
+                        allSessions.filter { it.title.contains(q, ignoreCase = true) }
+                    }
+                    val showAll = q.isNotEmpty() || expandedAllProjects[projectPath] == true
+                    val sessions = if (showAll) filteredSessions else filteredSessions.take(4)
+                    val hiddenCount = (filteredSessions.size - sessions.size).coerceAtLeast(0)
 
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -255,7 +306,10 @@ fun WorkspacesScreen(
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(9.dp))
                                                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
-                                                .clickable { onOpenSession(sess) }
+                                                .combinedClickable(
+                                                    onClick = { onOpenSession(sess) },
+                                                    onLongClick = { actionSession = sess },
+                                                )
                                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -283,6 +337,29 @@ fun WorkspacesScreen(
                                             )
                                         }
                                     }
+                                    if (hiddenCount > 0) {
+                                        TextButton(
+                                            onClick = { expandedAllProjects[projectPath] = true },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                "展开全部 (${filteredSessions.size})",
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    } else if (filteredSessions.size > 4 && q.isEmpty()) {
+                                        TextButton(
+                                            onClick = { expandedAllProjects[projectPath] = false },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                "收起",
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -290,6 +367,105 @@ fun WorkspacesScreen(
                 }
             }
         }
+    }
+
+    // Long-press session action menu
+    actionSession?.let { target ->
+        AlertDialog(
+            onDismissRequest = { actionSession = null },
+            title = { Text(target.title, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                actionSession = null
+                                renameInput = target.title
+                                renameSessionTarget = target
+                            }
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("重命名会话", fontSize = 13.5.sp)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                actionSession = null
+                                deleteSessionTarget = target
+                            }
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color(0xFFDF8286))
+                        Text("移入废纸篓", fontSize = 13.5.sp, color = Color(0xFFDF8286))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { actionSession = null }) { Text("取消") }
+            },
+        )
+    }
+
+    renameSessionTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameSessionTarget = null },
+            title = { Text("重命名会话", fontSize = 15.sp) },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    singleLine = true,
+                    placeholder = { Text("输入新标题", fontSize = 13.sp) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRenameSession(target, renameInput)
+                        renameSessionTarget = null
+                    },
+                    enabled = renameInput.isNotBlank(),
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameSessionTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    deleteSessionTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteSessionTarget = null },
+            title = { Text("移入废纸篓？", fontSize = 15.sp) },
+            text = {
+                Text(
+                    "会话「${target.title}」将从列表移除，原文件会保留在电脑 ~/.pi/agent/sessions/.trash/ 目录中以便找回。",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteSession(target)
+                        deleteSessionTarget = null
+                    },
+                ) { Text("移入废纸篓") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteSessionTarget = null }) { Text("取消") }
+            },
+        )
     }
 
     // Folder Picker Dialog for "+ 新建项目"

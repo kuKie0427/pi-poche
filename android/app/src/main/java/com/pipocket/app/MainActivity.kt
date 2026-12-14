@@ -36,6 +36,16 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { /* Best effort on Android 13+ */ }
 
+    override fun onStart() {
+        super.onStart()
+        vm.setAppForeground(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        vm.setAppForeground(false)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -73,12 +83,16 @@ class MainActivity : ComponentActivity() {
                             onAddProject = vm::addProject,
                             onNewSession = vm::createQuickSession,
                             onOpenSession = vm::openSession,
+                            onRenameSession = vm::renameSession,
+                            onDeleteSession = vm::deleteSession,
                             onOpenSettings = { vm.navigate(ScreenRoute.Settings(route)) },
                         )
 
                         is ScreenRoute.Chat -> ChatScreen(
                             title = ui.activeSession?.title ?: "会话",
                             workspacePath = route.workspacePath,
+                            draft = ui.draftsBySession[route.sessionId].orEmpty(),
+                            pendingImages = ui.pendingImages,
                             messages = ui.messages,
                             settings = ui.settings,
                             isStreaming = ui.isStreaming,
@@ -92,6 +106,9 @@ class MainActivity : ComponentActivity() {
                             changedFiles = ui.changedFiles,
                             activeFileModal = ui.activeFileModal,
                             onBack = { vm.navigate(ScreenRoute.Home) },
+                            onDraftChange = { vm.updateDraft(route.sessionId, it) },
+                            onAttachImageUris = vm::attachImageUris,
+                            onRemovePendingImage = vm::removePendingImage,
                             onSend = { vm.sendPrompt(it) },
                             onAbort = vm::abortTurn,
                             onForkAt = vm::forkSessionAt,

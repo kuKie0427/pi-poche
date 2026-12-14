@@ -57,6 +57,8 @@ import kotlinx.coroutines.launch
 fun ChatScreen(
     title: String,
     workspacePath: String,
+    draft: String,
+    pendingImages: List<PendingImageAttachment>,
     messages: List<ChatMessage>,
     settings: AppSettings,
     isStreaming: Boolean,
@@ -70,6 +72,9 @@ fun ChatScreen(
     changedFiles: List<GitChangedFileItem>,
     activeFileModal: InlinePreview.FilePreview?,
     onBack: () -> Unit,
+    onDraftChange: (String) -> Unit,
+    onAttachImageUris: (List<Uri>) -> Unit,
+    onRemovePendingImage: (String) -> Unit,
     onSend: (String) -> Unit,
     onAbort: () -> Unit,
     onForkAt: (Int) -> Unit,
@@ -86,7 +91,7 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
-    var draft by remember { mutableStateOf("") }
+    var showAttachMenu by remember { mutableStateOf(false) }
     var showChangesDialog by remember { mutableStateOf(false) }
     var showModelDialog by remember { mutableStateOf(false) }
     var showThinkingDialog by remember { mutableStateOf(false) }
@@ -97,10 +102,16 @@ fun ChatScreen(
     var railHeightPx by remember { mutableIntStateOf(1) }
     var scrubPreview by remember { mutableStateOf<Pair<Int, String>?>(null) }
 
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) {
+            onAttachImageUris(uris)
+        }
+    }
+
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             onUploadFileUri(uri) { ref ->
-                draft = if (draft.isBlank()) ref else "$draft $ref"
+                onDraftChange(if (draft.isBlank()) ref else "$draft $ref")
             }
         }
     }
@@ -201,7 +212,7 @@ fun ChatScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
-                                            draft = draft.dropLast(lastToken.length) + "/${cmd.name} "
+                                            onDraftChange(draft.dropLast(lastToken.length) + "/${cmd.name} ")
                                         }
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -227,7 +238,7 @@ fun ChatScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
-                                        draft = draft.dropLast(lastToken.length) + "@$file "
+                                        onDraftChange(draft.dropLast(lastToken.length) + "@$file ")
                                     }
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                             ) {
@@ -278,6 +289,65 @@ fun ChatScreen(
                         .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
                         .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
                 ) {
+                    if (pendingImages.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            pendingImages.forEach { img ->
+                                val bmp = remember(img.id) {
+                                    runCatching {
+                                        val bytes = Base64.decode(img.base64Data, Base64.DEFAULT)
+                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                    }.getOrNull()
+                                }
+                                Box(modifier = Modifier.size(54.dp)) {
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp,
+                                            contentDescription = img.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(0.75.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)),
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(2.dp)
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xB3000000))
+                                            .clickable { onRemovePendingImage(img.id) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "移除图片",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(11.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -293,7 +363,7 @@ fun ChatScreen(
                         }
                         BasicTextField(
                             value = draft,
-                            onValueChange = { draft = it },
+                            onValueChange = onDraftChange,
                             modifier = Modifier.fillMaxWidth(),
                             textStyle = TextStyle(
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -355,25 +425,47 @@ fun ChatScreen(
                             }
                         }
 
-                        IconButton(
-                            onClick = { filePicker.launch("*/*") },
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Icon(
-                                Icons.Rounded.Add,
-                                contentDescription = "上传文件或图片",
-                                modifier = Modifier.size(19.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Box {
+                            IconButton(
+                                onClick = { showAttachMenu = true },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = "添加图片或文件",
+                                    modifier = Modifier.size(19.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showAttachMenu,
+                                onDismissRequest = { showAttachMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("图片", fontSize = 13.5.sp) },
+                                    leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        imagePicker.launch("image/*")
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("文件", fontSize = 13.5.sp) },
+                                    leadingIcon = { Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        filePicker.launch("*/*")
+                                    },
+                                )
+                            }
                         }
 
-                        val showStop = isStreaming && draft.isBlank()
+                        val showStop = isStreaming && draft.isBlank() && pendingImages.isEmpty()
                         FilledIconButton(
                             onClick = {
                                 if (showStop) onAbort()
-                                else if (draft.isNotBlank()) {
+                                else if (draft.isNotBlank() || pendingImages.isNotEmpty()) {
                                     onSend(draft.trim())
-                                    draft = ""
                                 }
                             },
                             modifier = Modifier.size(34.dp),
@@ -757,21 +849,124 @@ fun ChatScreen(
         }
     }
 
-    // Read-only Changes Dialog
+    // Read-only Mobile Diff Viewer Dialog
     if (showChangesDialog) {
+        var wrapDiff by remember { mutableStateOf(false) }
+        val expandedFiles = remember { mutableStateMapOf<String, Boolean>() }
         AlertDialog(
             onDismissRequest = { showChangesDialog = false },
-            title = { Text("Changes（只读）") },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("变更 (${changedFiles.size})", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    TextButton(
+                        onClick = { wrapDiff = !wrapDiff },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Text(
+                            if (wrapDiff) "折行" else "横向滚动",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (changedFiles.isEmpty()) {
-                        Text("暂无未提交变更。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        changedFiles.forEach { f ->
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("${f.path}  +${f.additions} -${f.deletions}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                                if (f.diff.isNotBlank()) {
-                                    Text(f.diff.take(600), fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (changedFiles.isEmpty()) {
+                    Text("暂无未提交变更。", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(changedFiles, key = { _, f -> f.path }) { idx, f ->
+                            val isOpen = expandedFiles[f.path] ?: (idx == 0)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { expandedFiles[f.path] = !isOpen },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        if (isOpen) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        f.path,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (f.additions > 0) {
+                                        Text("+${f.additions}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Color(0xFF4CAF78))
+                                    }
+                                    if (f.deletions > 0) {
+                                        Text("-${f.deletions}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Color(0xFFDF7373))
+                                    }
+                                }
+                                if (isOpen && f.diff.isNotBlank()) {
+                                    val lines = remember(f.diff) { f.diff.lines().take(180) }
+                                    val scrollMod = if (wrapDiff) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                    Column(
+                                        modifier = scrollMod
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .padding(vertical = 4.dp),
+                                    ) {
+                                        lines.forEachIndexed { lineIdx, rawLine ->
+                                            val bg = when {
+                                                rawLine.startsWith("+") && !rawLine.startsWith("+++") -> Color(0x1E3DAA6D)
+                                                rawLine.startsWith("-") && !rawLine.startsWith("---") -> Color(0x1EE05252)
+                                                rawLine.startsWith("@@") -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                                else -> Color.Transparent
+                                            }
+                                            val fg = when {
+                                                rawLine.startsWith("+") && !rawLine.startsWith("+++") -> Color(0xFF2E8B57)
+                                                rawLine.startsWith("-") && !rawLine.startsWith("---") -> Color(0xFFC94A4A)
+                                                rawLine.startsWith("@@") -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(bg)
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = "${lineIdx + 1}",
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 9.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                                    modifier = Modifier.width(24.dp),
+                                                )
+                                                Text(
+                                                    text = rawLine,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 10.5.sp,
+                                                    lineHeight = 15.sp,
+                                                    color = fg,
+                                                    softWrap = wrapDiff,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
