@@ -247,9 +247,11 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openSession(session: SessionSummaryItem) {
+        val switching = _ui.value.activeSession?.id != session.id
         _ui.update {
             it.copy(
                 activeSession = session,
+                messages = if (switching) emptyList() else it.messages,
                 route = ScreenRoute.Chat(session.workspacePath, session.id),
             )
         }
@@ -510,13 +512,30 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 val levels = obj["availableThinkingLevels"]?.jsonArray?.map { it.jsonPrimitive.content }
                     ?: _ui.value.availableThinkingLevels
                 val tel = obj["telemetry"]?.jsonObject?.let { parseTelemetry(it) } ?: _ui.value.telemetry
+                val historyMsgs = obj["messages"]?.jsonArray?.let { parseHistoryMessages(it) }
+                val cmds = obj["commands"]?.jsonArray?.mapNotNull { el ->
+                    val c = el.jsonObject
+                    val name = c["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    SlashCommandItem(
+                        name = name,
+                        description = c["description"]?.jsonPrimitive?.contentOrNull ?: "",
+                        source = c["source"]?.jsonPrimitive?.contentOrNull ?: "builtin",
+                    )
+                }?.takeIf { it.isNotEmpty() }
                 _ui.update { cur ->
                     val existing = cur.sessionsByProject[wsPath].orEmpty().filterNot { it.id == id || it.id == cur.activeSession?.id }
+                    val resolvedMessages = when {
+                        historyMsgs != null && historyMsgs.isNotEmpty() -> historyMsgs
+                        historyMsgs != null && cur.messages.isEmpty() -> emptyList()
+                        else -> cur.messages
+                    }
                     cur.copy(
                         activeSession = readySession,
                         availableModels = models,
                         availableThinkingLevels = levels,
                         telemetry = tel,
+                        messages = resolvedMessages,
+                        slashCommands = cmds ?: cur.slashCommands,
                         sessionsByProject = cur.sessionsByProject + (wsPath to (listOf(readySession) + existing)),
                     )
                 }
@@ -570,6 +589,153 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 applyPiRpcEvent(ev)
             }
         }
+    }
+
+    private fun parseHistoryMessages(arr: JsonArray): List<ChatMessage> {
+        val result = mutableListOf<ChatMessage>()
+        arr.forEachIndexed { idx, el ->
+            val m = runCatching { el.jsonObject }.getOrNull() ?: return@forEachIndexed
+            val role = m["role"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
+            when (role) {
+                "user" -> {
+                    val contentEl = m["content"]
+                    val textBuilder = StringBuilder()
+                    val previews = mutableListOf<InlinePreview>()
+                    when (contentEl) {
+                        is JsonPrimitive -> textBuilder.append(contentEl.content)
+                        is JsonArray -> {
+                            contentEl.forEach { partEl ->
+                                val part = runCatching { partEl.jsonObject }.getOrNull() ?: return@forEach
+                                when (part["type"]?.jsonPrimitive?.contentOrNull) {
+                                    "text" -> {
+                                        val t = part["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                        if (t.isNotEmpty()) {
+                                            if (textBuilder.isNotEmpty()) textBuilder.append("\n")
+                                            textBuilder.append(t)
+                                        }
+                                    }
+                                    "image" -> {
+                                        val data = part["data"]?.jsonPrimitive?.contentOrNull
+                                        val mime = part["mimeType"]?.jsonPrimitive?.contentOrNull ?: "image/png"
+                                        if (!data.isNullOrBlank()) {
+                                            previews.add(InlinePreview.ImagePreview("图片附件", data, mime))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else -> Unit
+                    }
+                    val text = textBuilder.toString().trim()
+                    if (text.isNotEmpty() || previews.isNotEmpty()) {
+                        result.add(
+                            ChatMessage(
+                                id = "hist-u-$idx",
+                                isUser = true,
+                                text = text,
+                                previews = previews,
+                            ),
+                        )
+                    }
+                }
+                "assistant" -> {
+                    val contentArr = runCatching { m["content"]?.jsonArray }.getOrNull()
+                    val textParts = mutableListOf<String>()
+                    val thinkingParts = mutableListOf<String>()
+                    val tools = mutableListOf<ToolAction>()
+                    var skill: SkillTrigger? = null
+
+                    contentArr?.forEach { blockEl ->
+                        val b = runCatching { blockEl.jsonObject }.getOrNull() ?: return@forEach
+                        when (b["type"]?.jsonPrimitive?.contentOrNull) {
+                            "text" -> {
+                                val t = b["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                if (t.isNotEmpty()) textParts.add(t)
+                            }
+                            "thinking" -> {
+                                val t = b["thinking"]?.jsonPrimitive?.contentOrNull
+                                    ?: b["text"]?.jsonPrimitive?.contentOrNull
+                                    ?: ""
+                                if (t.isNotEmpty()) thinkingParts.add(t)
+                            }
+                            "toolCall" -> {
+                                val callId = b["id"]?.jsonPrimitive?.contentOrNull ?: "hist-tc-$idx-${tools.size}"
+                                val name = b["name"]?.jsonPrimitive?.contentOrNull ?: "tool"
+                                val args = runCatching { b["arguments"]?.jsonObject }.getOrNull()
+                                val target = extractToolTarget(name, args)
+                                if (name == "read" && (target.endsWith("SKILL.md") || target.contains("/skills/"))) {
+                                    val skillName = target.substringBeforeLast("/SKILL.md").substringAfterLast('/')
+                                    if (skillName.isNotBlank()) {
+                                        skill = SkillTrigger(name = skillName, meta = "已加载", detail = target)
+                                    }
+                                }
+                                tools.add(
+                                    ToolAction(
+                                        id = callId,
+                                        kind = name,
+                                        target = target,
+                                        stat = "完成",
+                                        detail = args?.toString()?.take(600) ?: "",
+                                        live = false,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    val bodyText = textParts.joinToString("\n").trim()
+                    val thinkingText = thinkingParts.joinToString("\n").trim()
+                    if (bodyText.isNotEmpty() || thinkingText.isNotEmpty() || tools.isNotEmpty() || skill != null) {
+                        val prev = result.lastOrNull()
+                        if (prev != null && !prev.isUser) {
+                            val mergedThinking = when {
+                                thinkingText.isEmpty() -> prev.thinking
+                                prev.thinking == null -> ThinkingTrace(duration = "思考过程", live = false, text = thinkingText)
+                                else -> prev.thinking.copy(text = prev.thinking.text + "\n\n" + thinkingText)
+                            }
+                            val mergedText = listOf(prev.text, bodyText).filter { it.isNotBlank() }.joinToString("\n\n")
+                            result[result.lastIndex] = prev.copy(
+                                text = mergedText,
+                                thinking = mergedThinking,
+                                tools = prev.tools + tools,
+                                skill = skill ?: prev.skill,
+                            )
+                        } else {
+                            result.add(
+                                ChatMessage(
+                                    id = "hist-a-$idx",
+                                    isUser = false,
+                                    text = bodyText,
+                                    thinking = if (thinkingText.isNotEmpty()) ThinkingTrace(duration = "思考过程", live = false, text = thinkingText) else null,
+                                    tools = tools,
+                                    skill = skill,
+                                ),
+                            )
+                        }
+                    }
+                }
+                "toolResult" -> {
+                    val callId = m["toolCallId"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
+                    val isError = m["isError"]?.jsonPrimitive?.booleanOrNull == true
+                    val output = extractToolOutput(m)
+                    val lastIdx = result.indexOfLast { !it.isUser && it.tools.any { t -> t.id == callId } }
+                    if (lastIdx >= 0) {
+                        val msg = result[lastIdx]
+                        result[lastIdx] = msg.copy(
+                            tools = msg.tools.map { t ->
+                                if (t.id == callId) {
+                                    t.copy(
+                                        stat = if (isError) "失败" else "完成",
+                                        detail = if (output.isNotEmpty()) output.take(4000) else t.detail,
+                                    )
+                                } else t
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        return result
     }
 
     private fun parseTelemetry(o: JsonObject): SessionTelemetryItem = SessionTelemetryItem(
