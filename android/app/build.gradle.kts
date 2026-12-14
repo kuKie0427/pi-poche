@@ -13,8 +13,8 @@ android {
         applicationId = "com.pipocket.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.2.5"
+        versionCode = 15
+        versionName = "0.2.6"
         buildConfigField("String", "GITHUB_REPO", "\"kuKie0427/pi-poche\"")
     }
 

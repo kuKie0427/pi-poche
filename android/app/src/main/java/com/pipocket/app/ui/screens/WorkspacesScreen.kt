@@ -246,14 +246,14 @@ fun WorkspacesScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     projectName,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     projectPath,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 10.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -323,7 +323,7 @@ fun WorkspacesScreen(
                                             )
                                             Text(
                                                 sess.title,
-                                                fontSize = 13.sp,
+                                                fontSize = 12.5.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f),

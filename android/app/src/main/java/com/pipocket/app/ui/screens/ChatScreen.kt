@@ -130,9 +130,9 @@ fun ChatScreen(
     }
 
     val bodyFontSize = when (settings.fontSize) {
-        FontSizeMode.SM -> 12.5.sp
-        FontSizeMode.MD -> 14.sp
-        FontSizeMode.LG -> 15.5.sp
+        FontSizeMode.SM -> 12.sp
+        FontSizeMode.MD -> 13.sp
+        FontSizeMode.LG -> 14.5.sp
     }
 
     // Sticky-bottom auto-scroll:
@@ -197,7 +197,7 @@ fun ChatScreen(
                             if (isStreaming) {
                                 Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF6EC49C)))
                             }
-                            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     },
                     actions = {
@@ -420,7 +420,7 @@ fun ChatScreen(
                         if (draft.isEmpty()) {
                             Text(
                                 text = "/ 命令 · @ 文件 · 输入指令",
-                                fontSize = 14.sp,
+                                fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                             )
                         }
@@ -433,8 +433,8 @@ fun ChatScreen(
                             modifier = Modifier.fillMaxWidth(),
                             textStyle = TextStyle(
                                 color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             maxLines = 5,
@@ -600,15 +600,15 @@ fun ChatScreen(
                                                 Text(
                                                     text = if (step.live) "正在思考 ›" else "思考了 ${step.duration} ›",
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    fontSize = 12.sp,
+                                                    fontSize = 11.5.sp,
                                                     modifier = Modifier.clickable { open = !open },
                                                 )
                                                 AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                                                     Text(
                                                         text = step.text,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        fontSize = 12.5.sp,
-                                                        lineHeight = 20.sp,
+                                                        fontSize = 11.5.sp,
+                                                        lineHeight = 18.sp,
                                                         modifier = Modifier.padding(start = 12.dp),
                                                     )
                                                 }
@@ -662,12 +662,12 @@ fun ChatScreen(
                                                     Text(
                                                         text = "${tool.kind}  ${tool.target}",
                                                         fontFamily = FontFamily.Monospace,
-                                                        fontSize = 12.sp,
+                                                        fontSize = 11.5.sp,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.weight(1f),
                                                     )
-                                                    Text(tool.stat, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Text(tool.stat, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                 }
                                                 AnimatedVisibility(open) {
                                                     val detailMod = if (settings.codeWrap) {
