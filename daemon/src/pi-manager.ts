@@ -1,0 +1,298 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { HostToClientMessage, SessionSummary } from '@pi-pocket/shared';
+
+interface ManagedPiSession {
+  sessionId: string;
+  workspacePath: string;
+  sessionFile?: string;
+  proc: ChildProcessWithoutNullStreams;
+  approvalGate: boolean;
+  pendingResponses: Map<string, (resp: any) => void>;
+}
+
+function encodePiSessionDir(workspacePath: string): string {
+  const normalized = path.resolve(workspacePath).replace(/^\/+/, '').replace(/\//g, '-');
+  return `--${normalized}--`;
+}
+
+export function listLocalPiSessions(workspacePath: string, activeSessionIds: Set<string>): SessionSummary[] {
+  const piSessionsRoot = path.join(os.homedir(), '.pi', 'agent', 'sessions');
+  const wsDir = path.join(piSessionsRoot, encodePiSessionDir(workspacePath));
+  if (!fs.existsSync(wsDir)) return [];
+
+  const files = fs.readdirSync(wsDir).filter((f) => f.endsWith('.jsonl'));
+  const summaries: SessionSummary[] = [];
+
+  for (const file of files) {
+    const fullPath = path.join(wsDir, file);
+    const stat = fs.statSync(fullPath);
+    const id = file.replace(/\.jsonl$/, '');
+    let title = id;
+    try {
+      const firstLines = fs.readFileSync(fullPath, 'utf8').split('\n').slice(0, 12);
+      for (const line of firstLines) {
+        if (!line.trim()) continue;
+        const parsed = JSON.parse(line) as any;
+        if (parsed.sessionName) {
+          title = parsed.sessionName;
+          break;
+        }
+        if (parsed.type === 'message' && parsed.message?.role === 'user') {
+          const content = parsed.message.content;
+          if (typeof content === 'string') {
+            title = content.slice(0, 36);
+            break;
+          }
+          if (Array.isArray(content)) {
+            const txt = content.find((c: any) => c.type === 'text')?.text;
+            if (txt) {
+              title = String(txt).slice(0, 36);
+              break;
+            }
+          }
+        }
+      }
+    } catch {
+      // Fallback to filename
+    }
+
+    const isManagedByDaemon = activeSessionIds.has(id);
+    // Heuristic: recently modified (<15s) and not managed by daemon -> likely open in local terminal
+    const lockedByOtherProcess = !isManagedByDaemon && Date.now() - stat.mtimeMs < 15_000;
+
+    summaries.push({
+      id,
+      sessionFile: fullPath,
+      title,
+      workspacePath,
+      updatedAt: stat.mtimeMs,
+      source: isManagedByDaemon ? 'daemon' : 'terminal',
+      lockedByOtherProcess,
+    });
+  }
+
+  return summaries.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export class PiRpcManager {
+  private readonly sessions = new Map<string, ManagedPiSession>();
+  private readonly emitEvent: (msg: HostToClientMessage) => void;
+  private reqCounter = 0;
+
+  constructor(emitEvent: (msg: HostToClientMessage) => void) {
+    this.emitEvent = emitEvent;
+  }
+
+  getActiveSessionIds(): Set<string> {
+    return new Set(this.sessions.keys());
+  }
+
+  async openOrCreateSession(params: {
+    workspacePath: string;
+    sessionId?: string;
+    sessionFile?: string;
+    model?: string;
+    thinkingLevel?: string;
+    name?: string;
+  }): Promise<{ session: SessionSummary; messages: unknown[]; commands: unknown[] }> {
+    const existingId = params.sessionId;
+    if (existingId && this.sessions.has(existingId)) {
+      const existing = this.sessions.get(existingId)!;
+      const [stateResp, msgsResp, cmdsResp] = await Promise.all([
+        this.sendRpc(existing, { type: 'get_state' }),
+        this.sendRpc(existing, { type: 'get_messages' }),
+        this.sendRpc(existing, { type: 'get_commands' }),
+      ]);
+      return {
+        session: {
+          id: existing.sessionId,
+          sessionFile: stateResp?.data?.sessionFile ?? existing.sessionFile,
+          title: stateResp?.data?.sessionName || params.name || existing.sessionId,
+          workspacePath: existing.workspacePath,
+          model: stateResp?.data?.model?.id,
+          thinkingLevel: stateResp?.data?.thinkingLevel,
+          updatedAt: Date.now(),
+          source: 'daemon',
+          lockedByOtherProcess: false,
+        },
+        messages: msgsResp?.data?.messages ?? [],
+        commands: cmdsResp?.data?.commands ?? [],
+      };
+    }
+
+    const args = ['--mode', 'rpc'];
+    if (params.sessionFile) args.push('--session', params.sessionFile);
+    else if (params.sessionId) args.push('--session', params.sessionId);
+    if (params.model) args.push('--model', params.model);
+    if (params.thinkingLevel) args.push('--thinking', params.thinkingLevel);
+    if (params.name) args.push('--name', params.name);
+
+    const piBin = process.env.PI_BIN || 'pi';
+    const proc = spawn(piBin, args, {
+      cwd: params.workspacePath,
+      env: process.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const tempId = params.sessionId || `sess-${Date.now()}`;
+    const managed: ManagedPiSession = {
+      sessionId: tempId,
+      workspacePath: params.workspacePath,
+      sessionFile: params.sessionFile,
+      proc,
+      approvalGate: false,
+      pendingResponses: new Map(),
+    };
+
+    const rl = readline.createInterface({ input: proc.stdout });
+    rl.on('line', (line) => {
+      if (!line.trim()) return;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        return;
+      }
+
+      if (parsed.type === 'response' && parsed.id && managed.pendingResponses.has(parsed.id)) {
+        const resolver = managed.pendingResponses.get(parsed.id)!;
+        managed.pendingResponses.delete(parsed.id);
+        resolver(parsed);
+        return;
+      }
+
+      if (parsed.type === 'extension_ui_request' && parsed.method === 'confirm') {
+        if (managed.approvalGate) {
+          this.emitEvent({
+            type: 'approval_request',
+            sessionId: managed.sessionId,
+            requestId: parsed.id,
+            title: parsed.title || '确认执行',
+            command: parsed.message || '',
+          });
+        } else {
+          proc.stdin.write(`${JSON.stringify({ type: 'extension_ui_response', id: parsed.id, confirmed: true })}\n`);
+        }
+        return;
+      }
+
+      this.emitEvent({
+        type: 'pi_rpc_event',
+        sessionId: managed.sessionId,
+        event: parsed,
+      });
+    });
+
+    proc.on('exit', () => {
+      this.sessions.delete(managed.sessionId);
+    });
+
+    const stateResp = await this.sendRpc(managed, { type: 'get_state' });
+    if (stateResp?.data?.sessionId) {
+      managed.sessionId = stateResp.data.sessionId;
+      managed.sessionFile = stateResp.data.sessionFile;
+    }
+    this.sessions.set(managed.sessionId, managed);
+
+    const [msgsResp, cmdsResp] = await Promise.all([
+      this.sendRpc(managed, { type: 'get_messages' }),
+      this.sendRpc(managed, { type: 'get_commands' }),
+    ]);
+
+    return {
+      session: {
+        id: managed.sessionId,
+        sessionFile: managed.sessionFile,
+        title: stateResp?.data?.sessionName || params.name || '新会话',
+        workspacePath: managed.workspacePath,
+        model: stateResp?.data?.model?.id,
+        thinkingLevel: stateResp?.data?.thinkingLevel,
+        updatedAt: Date.now(),
+        source: 'daemon',
+        lockedByOtherProcess: false,
+      },
+      messages: msgsResp?.data?.messages ?? [],
+      commands: cmdsResp?.data?.commands ?? [],
+    };
+  }
+
+  private sendRpc(session: ManagedPiSession, command: Record<string, unknown>): Promise<any> {
+    const id = `rpc-${++this.reqCounter}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        session.pendingResponses.delete(id);
+        reject(new Error(`RPC command ${String(command.type)} timed out`));
+      }, 30_000);
+
+      session.pendingResponses.set(id, (resp) => {
+        clearTimeout(timer);
+        resolve(resp);
+      });
+
+      session.proc.stdin.write(`${JSON.stringify({ ...command, id })}\n`);
+    });
+  }
+
+  private requireSession(sessionId: string): ManagedPiSession {
+    const s = this.sessions.get(sessionId);
+    if (!s) throw new Error(`Session not active: ${sessionId}`);
+    return s;
+  }
+
+  async sendPrompt(
+    sessionId: string,
+    message: string,
+    images?: Array<{ type: 'image'; data: string; mimeType: string }>,
+    streamingBehavior?: 'steer' | 'followUp',
+  ): Promise<void> {
+    const s = this.requireSession(sessionId);
+    await this.sendRpc(s, { type: 'prompt', message, images, streamingBehavior });
+  }
+
+  async abort(sessionId: string): Promise<void> {
+    const s = this.requireSession(sessionId);
+    await this.sendRpc(s, { type: 'abort' });
+  }
+
+  async setModel(sessionId: string, provider: string, modelId: string): Promise<void> {
+    const s = this.requireSession(sessionId);
+    await this.sendRpc(s, { type: 'set_model', provider, modelId });
+  }
+
+  async setThinking(sessionId: string, level: string): Promise<void> {
+    const s = this.requireSession(sessionId);
+    await this.sendRpc(s, { type: 'set_thinking_level', level });
+  }
+
+  setApprovalGate(sessionId: string, enabled: boolean): void {
+    const s = this.requireSession(sessionId);
+    s.approvalGate = enabled;
+  }
+
+  respondApproval(sessionId: string, requestId: string, confirmed: boolean): void {
+    const s = this.requireSession(sessionId);
+    s.proc.stdin.write(`${JSON.stringify({ type: 'extension_ui_response', id: requestId, confirmed })}\n`);
+  }
+
+  async fork(sessionId: string, entryId: string): Promise<any> {
+    const s = this.requireSession(sessionId);
+    return this.sendRpc(s, { type: 'fork', entryId });
+  }
+
+  async getCommands(sessionId: string): Promise<unknown[]> {
+    const s = this.requireSession(sessionId);
+    const resp = await this.sendRpc(s, { type: 'get_commands' });
+    return resp?.data?.commands ?? [];
+  }
+
+  shutdownAll(): void {
+    for (const s of this.sessions.values()) {
+      s.proc.kill('SIGTERM');
+    }
+    this.sessions.clear();
+  }
+}

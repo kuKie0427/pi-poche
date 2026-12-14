@@ -1,0 +1,19 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+.env
+.env.*
+
+# Host daemon private config & logs
+.pi-pocket/
+
+# Android build artifacts & secrets
+android/.gradle/
+android/.idea/
+android/build/
+android/app/build/
+android/local.properties
+*.jks
+*.keystore
+*.apk

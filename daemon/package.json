@@ -1,0 +1,21 @@
+{
+  "name": "@pi-pocket/daemon",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "pi-pocket-daemon": "./dist/src/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/src/cli.js start",
+    "test": "node --test dist/test/*.test.js"
+  },
+  "dependencies": {
+    "@pi-pocket/shared": "*",
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.14"
+  }
+}

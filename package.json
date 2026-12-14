@@ -1,0 +1,18 @@
+{
+  "name": "pi-pocket",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "relay",
+    "daemon"
+  ],
+  "scripts": {
+    "build": "npm run build -w shared && npm run build -w relay && npm run build -w daemon",
+    "test": "npm run test -w shared && npm run test -w relay && npm run test -w daemon"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.8.0"
+  }
+}
