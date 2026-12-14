@@ -1023,7 +1023,23 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
 
     private fun applyPiRpcEvent(ev: JsonObject) {
         when (ev["type"]?.jsonPrimitive?.content) {
-            "agent_end", "turn_end" -> {
+            "agent_start" -> {
+                _ui.update { it.copy(isStreaming = true) }
+            }
+            "turn_end" -> {
+                val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
+                thinkingStartMs = 0L
+                _ui.update { cur ->
+                    val list = cur.messages.toMutableList()
+                    val last = list.lastOrNull()
+                    if (last != null && !last.isUser) {
+                        val fixedSteps = finalizeLiveThinking(last.steps, elapsed)
+                        list[list.lastIndex] = last.copy(steps = fixedSteps)
+                    }
+                    cur.copy(messages = list)
+                }
+            }
+            "agent_end" -> {
                 val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
                 thinkingStartMs = 0L
                 _ui.update { cur ->

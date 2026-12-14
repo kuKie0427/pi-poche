@@ -932,50 +932,53 @@ fun ChatScreen(
                                     )
                                 }
 
-                                // 7. Copy & Fork Icon Footer Actions
-                                var copied by remember(msg.id) { mutableStateOf(false) }
-                                LaunchedEffect(copied) {
-                                    if (copied) {
-                                        kotlinx.coroutines.delay(1200)
-                                        copied = false
+                                // 7. Copy & Fork Icon Footer Actions (hidden while this assistant turn is still streaming)
+                                val isCurrentStreamingMsg = isStreaming && idx == messages.lastIndex
+                                if (!isCurrentStreamingMsg) {
+                                    var copied by remember(msg.id) { mutableStateOf(false) }
+                                    LaunchedEffect(copied) {
+                                        if (copied) {
+                                            kotlinx.coroutines.delay(1200)
+                                            copied = false
+                                        }
                                     }
-                                }
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (msg.text.isNotBlank()) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (msg.text.isNotBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .clickable {
+                                                        clipboard.setText(AnnotatedString(msg.text))
+                                                        copied = true
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                                    contentDescription = "复制",
+                                                    modifier = Modifier.size(15.dp),
+                                                    tint = if (copied) Color(0xFF6EC49C) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                                )
+                                            }
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .size(28.dp)
                                                 .clip(RoundedCornerShape(7.dp))
-                                                .clickable {
-                                                    clipboard.setText(AnnotatedString(msg.text))
-                                                    copied = true
-                                                },
+                                                .clickable { onForkAt(idx) },
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(
-                                                imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                                contentDescription = "复制",
-                                                modifier = Modifier.size(15.dp),
-                                                tint = if (copied) Color(0xFF6EC49C) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                                imageVector = Icons.Rounded.CallSplit,
+                                                contentDescription = "创建分支",
+                                                modifier = Modifier.size(16.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                                             )
                                         }
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .clickable { onForkAt(idx) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CallSplit,
-                                            contentDescription = "创建分支",
-                                            modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                                        )
                                     }
                                 }
                             }
