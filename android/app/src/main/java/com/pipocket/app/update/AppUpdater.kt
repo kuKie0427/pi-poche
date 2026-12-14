@@ -27,8 +27,8 @@ data class ReleaseInfo(
 object AppUpdater {
     private val json = Json { ignoreUnknownKeys = true }
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -62,9 +62,14 @@ object AppUpdater {
                 val obj = json.parseToJsonElement(body).jsonObject
                 val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull?.removePrefix("v") ?: "0.0.0"
                 val notes = obj["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val apkUrl = obj["assets"]?.jsonArray
+                val apkAssets = obj["assets"]?.jsonArray
                     ?.map { it.jsonObject }
-                    ?.firstOrNull { (it["name"]?.jsonPrimitive?.contentOrNull ?: "").endsWith(".apk") }
+                    ?.filter { (it["name"]?.jsonPrimitive?.contentOrNull ?: "").endsWith(".apk") }
+                    .orEmpty()
+                val chosenAsset = apkAssets.firstOrNull {
+                    (it["name"]?.jsonPrimitive?.contentOrNull ?: "").startsWith("pi-poche-")
+                } ?: apkAssets.firstOrNull()
+                val apkUrl = chosenAsset
                     ?.get("browser_download_url")?.jsonPrimitive?.contentOrNull
                     ?: error("该 Release 未附带 APK 文件")
                 ReleaseInfo(
@@ -84,28 +89,52 @@ object AppUpdater {
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val outDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val partFile = File(outDir, "pi-poche-update.apk.part")
             val outFile = File(outDir, "pi-poche-update.apk")
+            partFile.delete()
 
             val req = Request.Builder().url(apkUrl).build()
+            var expectedTotal = -1L
+            var downloaded = 0L
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("下载失败 HTTP ${resp.code}")
                 val body = resp.body ?: error("空安装包")
-                val total = body.contentLength()
+                expectedTotal = body.contentLength()
                 body.byteStream().use { input ->
-                    outFile.outputStream().use { output ->
+                    partFile.outputStream().use { output ->
                         val buf = ByteArray(16 * 1024)
-                        var downloaded = 0L
                         while (true) {
                             val read = input.read(buf)
-                            if (read <= 0) break
+                            if (read < 0) break
+                            if (read == 0) continue
                             output.write(buf, 0, read)
                             downloaded += read
-                            if (total > 0) {
-                                onProgress((downloaded.toFloat() / total).coerceIn(0f, 1f))
+                            if (expectedTotal > 0) {
+                                onProgress((downloaded.toFloat() / expectedTotal).coerceIn(0f, 1f))
                             }
                         }
+                        output.flush()
                     }
                 }
+            }
+            if (expectedTotal > 0 && downloaded != expectedTotal) {
+                partFile.delete()
+                error("安装包下载不完整，请重试")
+            }
+            if (partFile.length() < 100_000L) {
+                partFile.delete()
+                error("安装包异常，请重试")
+            }
+            // Verify ZIP central directory before handing to PackageInstaller
+            java.util.zip.ZipFile(partFile).use { zip ->
+                if (zip.getEntry("AndroidManifest.xml") == null) {
+                    error("安装包损坏，缺少 AndroidManifest.xml")
+                }
+            }
+            outFile.delete()
+            if (!partFile.renameTo(outFile)) {
+                partFile.copyTo(outFile, overwrite = true)
+                partFile.delete()
             }
 
             withContext(Dispatchers.Main) {
