@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -23,6 +24,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
@@ -32,12 +34,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +62,9 @@ fun ChatScreen(
     isStreaming: Boolean,
     approvalGate: Boolean,
     pendingApproval: PendingApproval?,
+    availableModels: List<AvailableModelItem>,
+    availableThinkingLevels: List<String>,
+    telemetry: SessionTelemetryItem,
     slashCommands: List<SlashCommandItem>,
     fileSuggestions: List<String>,
     changedFiles: List<GitChangedFileItem>,
@@ -66,6 +73,8 @@ fun ChatScreen(
     onSend: (String) -> Unit,
     onAbort: () -> Unit,
     onForkAt: (Int) -> Unit,
+    onSelectModel: (AvailableModelItem) -> Unit,
+    onSelectThinking: (String) -> Unit,
     onToggleApprovalGate: () -> Unit,
     onRespondApproval: (Boolean) -> Unit,
     onSearchFiles: (String) -> Unit,
@@ -79,6 +88,9 @@ fun ChatScreen(
     val clipboard = LocalClipboardManager.current
     var draft by remember { mutableStateOf("") }
     var showChangesDialog by remember { mutableStateOf(false) }
+    var showModelDialog by remember { mutableStateOf(false) }
+    var showThinkingDialog by remember { mutableStateOf(false) }
+    var modelSearch by remember { mutableStateOf("") }
     var activeSubagentModal by remember { mutableStateOf<SubagentItem?>(null) }
 
     // Right-edge jump rail scrub state
@@ -155,7 +167,13 @@ fun ChatScreen(
             )
         },
         bottomBar = {
-            Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 18.dp),
+            ) {
                 if (showSlashMenu) {
                     val q = lastToken.drop(1).lowercase()
                     val matched = slashCommands.filter { it.name.lowercase().contains(q) }.take(6)
@@ -163,6 +181,8 @@ fun ChatScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         ) {
@@ -187,6 +207,8 @@ fun ChatScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
@@ -206,40 +228,154 @@ fun ChatScreen(
                     }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                Row(
+                // Quiet single-line telemetry strip above composer
+                val statsParts = buildList {
+                    if (telemetry.contextWindow > 0) {
+                        val pct = ((telemetry.contextTokens * 100) / telemetry.contextWindow).coerceIn(0, 100)
+                        add("ctx ${formatTok(telemetry.contextTokens)}/${formatTok(telemetry.contextWindow)} ($pct%)")
+                    }
+                    if (telemetry.inputTokens > 0 || telemetry.outputTokens > 0) {
+                        add("in ${formatTok(telemetry.inputTokens)} · out ${formatTok(telemetry.outputTokens)}")
+                    }
+                    telemetry.tps?.let { add("${String.format("%.1f", it)} tok/s") }
+                    telemetry.ttftMs?.let { ms ->
+                        val s = if (ms >= 1000) "${String.format("%.2f", ms / 1000.0)}s" else "${ms}ms"
+                        add("TTFT $s")
+                    }
+                }
+                if (statsParts.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 6.dp, end = 6.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = statsParts.joinToString(" · "),
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                // Floating unified rounded composer with Model + Thinking inside bottom-left
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
+                        .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
                 ) {
-                    IconButton(onClick = { filePicker.launch("*/*") }) {
-                        Icon(Icons.Rounded.Add, contentDescription = "上传文件或图片")
-                    }
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text("/ 命令 · @ 文件 · 输入指令", fontSize = 13.sp) },
-                        shape = RoundedCornerShape(14.dp),
-                        maxLines = 4,
-                    )
-                    val showStop = isStreaming && draft.isBlank()
-                    FilledIconButton(
-                        onClick = {
-                            if (showStop) onAbort()
-                            else if (draft.isNotBlank()) {
-                                onSend(draft.trim())
-                                draft = ""
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 38.dp, max = 120.dp),
+                        contentAlignment = Alignment.TopStart,
                     ) {
-                        Icon(
-                            imageVector = if (showStop) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
-                            contentDescription = if (showStop) "停止" else "发送",
+                        if (draft.isEmpty()) {
+                            Text(
+                                text = "/ 命令 · @ 文件 · 输入指令",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            )
+                        }
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = { draft = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            textStyle = TextStyle(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            maxLines = 5,
                         )
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val modelLabel = telemetry.modelId?.substringAfterLast('/') ?: "默认模型"
+                            val thinkingLabel = telemetry.thinkingLevel ?: "medium"
+
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f))
+                                    .clickable { showModelDialog = true }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = "$modelLabel ▾",
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f))
+                                    .clickable { showThinkingDialog = true }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = "思考:$thinkingLabel ▾",
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { filePicker.launch("*/*") },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Add,
+                                contentDescription = "上传文件或图片",
+                                modifier = Modifier.size(19.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        val showStop = isStreaming && draft.isBlank()
+                        FilledIconButton(
+                            onClick = {
+                                if (showStop) onAbort()
+                                else if (draft.isNotBlank()) {
+                                    onSend(draft.trim())
+                                    draft = ""
+                                }
+                            },
+                            modifier = Modifier.size(34.dp),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (showStop) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                                contentDescription = if (showStop) "停止" else "发送",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -656,4 +792,104 @@ fun ChatScreen(
             },
         )
     }
+
+    // Model Picker Dialog
+    if (showModelDialog) {
+        val filtered = availableModels.filter {
+            modelSearch.isBlank() ||
+                it.id.contains(modelSearch, ignoreCase = true) ||
+                it.provider.contains(modelSearch, ignoreCase = true)
+        }
+        AlertDialog(
+            onDismissRequest = { showModelDialog = false },
+            title = { Text("选择模型", fontSize = 15.sp) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = modelSearch,
+                        onValueChange = { modelSearch = it },
+                        placeholder = { Text("搜索模型或 Provider", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (filtered.isEmpty()) {
+                            item {
+                                Text("等待电脑端返回模型列表…", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else {
+                            itemsIndexed(filtered, key = { _, m -> "${m.provider}/${m.id}" }) { _, m ->
+                                val selected = m.id == telemetry.modelId
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                                        .clickable {
+                                            onSelectModel(m)
+                                            showModelDialog = false
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(m.id, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            "${m.provider}${if (m.contextWindow > 0) " · ctx ${formatTok(m.contextWindow.toLong())}" else ""}",
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (selected) Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showModelDialog = false }) { Text("关闭") } },
+        )
+    }
+
+    // Thinking Level Picker Dialog
+    if (showThinkingDialog) {
+        AlertDialog(
+            onDismissRequest = { showThinkingDialog = false },
+            title = { Text("思考强度", fontSize = 15.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    availableThinkingLevels.forEach { lv ->
+                        val selected = lv == (telemetry.thinkingLevel ?: "medium")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                                .clickable {
+                                    onSelectThinking(lv)
+                                    showThinkingDialog = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(lv, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                            if (selected) Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showThinkingDialog = false }) { Text("关闭") } },
+        )
+    }
+}
+
+private fun formatTok(n: Long): String = when {
+    n >= 1_000_000 -> String.format("%.1fM", n / 1_000_000.0)
+    n >= 1_000 -> String.format("%.1fk", n / 1_000.0)
+    else -> n.toString()
 }

@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import type { HostToClientMessage, SessionSummary } from '@pi-pocket/shared';
+import type {
+  AvailableModelInfo,
+  HostToClientMessage,
+  SessionSummary,
+  SessionTelemetry,
+} from '@pi-pocket/shared';
 
 interface ManagedPiSession {
   sessionId: string;
@@ -12,6 +17,15 @@ interface ManagedPiSession {
   proc: ChildProcessWithoutNullStreams;
   approvalGate: boolean;
   pendingResponses: Map<string, (resp: any) => void>;
+  modelProvider?: string;
+  modelId?: string;
+  thinkingLevel?: string;
+  contextWindow: number;
+  turnStartMs: number | null;
+  firstTokenMs: number | null;
+  lastOutputTokens: number;
+  lastTtftMs: number | null;
+  lastTps: number | null;
 }
 
 function encodePiSessionDir(workspacePath: string): string {
@@ -98,30 +112,18 @@ export class PiRpcManager {
     model?: string;
     thinkingLevel?: string;
     name?: string;
-  }): Promise<{ session: SessionSummary; messages: unknown[]; commands: unknown[] }> {
+  }): Promise<{
+    session: SessionSummary;
+    messages: unknown[];
+    commands: unknown[];
+    availableModels: AvailableModelInfo[];
+    availableThinkingLevels: string[];
+    telemetry: SessionTelemetry;
+  }> {
     const existingId = params.sessionId;
     if (existingId && this.sessions.has(existingId)) {
       const existing = this.sessions.get(existingId)!;
-      const [stateResp, msgsResp, cmdsResp] = await Promise.all([
-        this.sendRpc(existing, { type: 'get_state' }),
-        this.sendRpc(existing, { type: 'get_messages' }),
-        this.sendRpc(existing, { type: 'get_commands' }),
-      ]);
-      return {
-        session: {
-          id: existing.sessionId,
-          sessionFile: stateResp?.data?.sessionFile ?? existing.sessionFile,
-          title: stateResp?.data?.sessionName || params.name || existing.sessionId,
-          workspacePath: existing.workspacePath,
-          model: stateResp?.data?.model?.id,
-          thinkingLevel: stateResp?.data?.thinkingLevel,
-          updatedAt: Date.now(),
-          source: 'daemon',
-          lockedByOtherProcess: false,
-        },
-        messages: msgsResp?.data?.messages ?? [],
-        commands: cmdsResp?.data?.commands ?? [],
-      };
+      return this.buildSessionReadyPayload(existing, params.name);
     }
 
     const args = ['--mode', 'rpc'];
@@ -146,6 +148,12 @@ export class PiRpcManager {
       proc,
       approvalGate: false,
       pendingResponses: new Map(),
+      contextWindow: 0,
+      turnStartMs: null,
+      firstTokenMs: null,
+      lastOutputTokens: 0,
+      lastTtftMs: null,
+      lastTps: null,
     };
 
     const rl = readline.createInterface({ input: proc.stdout });
@@ -180,11 +188,25 @@ export class PiRpcManager {
         return;
       }
 
+      // Track TTFT on first streamed token delta
+      if (parsed.type === 'message_update' && managed.turnStartMs != null && managed.firstTokenMs == null) {
+        const ev = parsed.assistantMessageEvent;
+        if (ev && (ev.type === 'text_delta' || ev.type === 'thinking_delta' || typeof ev.delta === 'string')) {
+          managed.firstTokenMs = Date.now();
+          managed.lastTtftMs = managed.firstTokenMs - managed.turnStartMs;
+          void this.refreshAndEmitTelemetry(managed, false);
+        }
+      }
+
       this.emitEvent({
         type: 'pi_rpc_event',
         sessionId: managed.sessionId,
         event: parsed,
       });
+
+      if (parsed.type === 'turn_end' || parsed.type === 'agent_end') {
+        void this.refreshAndEmitTelemetry(managed, true);
+      }
     });
 
     proc.on('exit', () => {
@@ -198,26 +220,103 @@ export class PiRpcManager {
     }
     this.sessions.set(managed.sessionId, managed);
 
-    const [msgsResp, cmdsResp] = await Promise.all([
+    return this.buildSessionReadyPayload(managed, params.name);
+  }
+
+  private async buildSessionReadyPayload(managed: ManagedPiSession, fallbackName?: string) {
+    const [stateResp, msgsResp, cmdsResp, modelsResp, thinkingResp, statsResp] = await Promise.all([
+      this.sendRpc(managed, { type: 'get_state' }),
       this.sendRpc(managed, { type: 'get_messages' }),
       this.sendRpc(managed, { type: 'get_commands' }),
+      this.sendRpc(managed, { type: 'get_available_models' }).catch(() => null),
+      this.sendRpc(managed, { type: 'get_available_thinking_levels' }).catch(() => null),
+      this.sendRpc(managed, { type: 'get_session_stats' }).catch(() => null),
     ]);
+
+    const st = stateResp?.data;
+    managed.modelProvider = st?.model?.provider;
+    managed.modelId = st?.model?.id;
+    managed.thinkingLevel = st?.thinkingLevel;
+    managed.contextWindow = st?.model?.contextWindow ?? managed.contextWindow ?? 0;
+
+    const availableModels: AvailableModelInfo[] = (modelsResp?.data?.models ?? []).map((m: any) => ({
+      provider: String(m.provider || ''),
+      id: String(m.id || ''),
+      name: m.name ? String(m.name) : undefined,
+      contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : undefined,
+    }));
+
+    const availableThinkingLevels: string[] = thinkingResp?.data?.levels ?? ['off', 'low', 'medium', 'high'];
+    const telemetry = this.extractTelemetry(managed, statsResp?.data);
+    managed.lastOutputTokens = telemetry.outputTokens;
 
     return {
       session: {
         id: managed.sessionId,
-        sessionFile: managed.sessionFile,
-        title: stateResp?.data?.sessionName || params.name || '新会话',
+        sessionFile: st?.sessionFile ?? managed.sessionFile,
+        title: st?.sessionName || fallbackName || '新会话',
         workspacePath: managed.workspacePath,
-        model: stateResp?.data?.model?.id,
-        thinkingLevel: stateResp?.data?.thinkingLevel,
+        model: managed.modelId,
+        thinkingLevel: managed.thinkingLevel,
         updatedAt: Date.now(),
-        source: 'daemon',
+        source: 'daemon' as const,
         lockedByOtherProcess: false,
       },
       messages: msgsResp?.data?.messages ?? [],
       commands: cmdsResp?.data?.commands ?? [],
+      availableModels,
+      availableThinkingLevels,
+      telemetry,
     };
+  }
+
+  private extractTelemetry(managed: ManagedPiSession, stats: any): SessionTelemetry {
+    const tokens = stats?.tokens ?? {};
+    const ctx = stats?.contextUsage ?? {};
+    const inputTokens = Number(tokens.input ?? 0);
+    const outputTokens = Number(tokens.output ?? 0);
+    const cacheReadTokens = Number(tokens.cacheRead ?? 0);
+    const contextTokens = Number(ctx.tokens ?? (inputTokens + outputTokens + cacheReadTokens));
+    const contextWindow = Number(ctx.contextWindow ?? managed.contextWindow ?? 0);
+
+    return {
+      sessionId: managed.sessionId,
+      modelProvider: managed.modelProvider,
+      modelId: managed.modelId,
+      thinkingLevel: managed.thinkingLevel,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      contextTokens,
+      contextWindow,
+      ttftMs: managed.lastTtftMs,
+      tps: managed.lastTps,
+    };
+  }
+
+  private async refreshAndEmitTelemetry(managed: ManagedPiSession, turnFinished: boolean): Promise<void> {
+    try {
+      const statsResp = await this.sendRpc(managed, { type: 'get_session_stats' });
+      const stats = statsResp?.data;
+      const outTokens = Number(stats?.tokens?.output ?? managed.lastOutputTokens);
+      if (turnFinished && managed.turnStartMs != null) {
+        const deltaOut = Math.max(0, outTokens - managed.lastOutputTokens);
+        const genStart = managed.firstTokenMs ?? managed.turnStartMs;
+        const elapsedSec = Math.max(0.1, (Date.now() - genStart) / 1000);
+        if (deltaOut > 0) {
+          managed.lastTps = Number((deltaOut / elapsedSec).toFixed(1));
+        }
+        managed.lastOutputTokens = outTokens;
+        managed.turnStartMs = null;
+        managed.firstTokenMs = null;
+      }
+      this.emitEvent({
+        type: 'session_telemetry',
+        telemetry: this.extractTelemetry(managed, stats),
+      });
+    } catch {
+      // Non-fatal
+    }
   }
 
   private sendRpc(session: ManagedPiSession, command: Record<string, unknown>): Promise<any> {
@@ -250,22 +349,36 @@ export class PiRpcManager {
     streamingBehavior?: 'steer' | 'followUp',
   ): Promise<void> {
     const s = this.requireSession(sessionId);
+    if (!streamingBehavior) {
+      s.turnStartMs = Date.now();
+      s.firstTokenMs = null;
+    }
     await this.sendRpc(s, { type: 'prompt', message, images, streamingBehavior });
   }
 
   async abort(sessionId: string): Promise<void> {
     const s = this.requireSession(sessionId);
+    s.turnStartMs = null;
+    s.firstTokenMs = null;
     await this.sendRpc(s, { type: 'abort' });
   }
 
   async setModel(sessionId: string, provider: string, modelId: string): Promise<void> {
     const s = this.requireSession(sessionId);
-    await this.sendRpc(s, { type: 'set_model', provider, modelId });
+    const resp = await this.sendRpc(s, { type: 'set_model', provider, modelId });
+    s.modelProvider = resp?.data?.provider ?? provider;
+    s.modelId = resp?.data?.id ?? modelId;
+    if (typeof resp?.data?.contextWindow === 'number') {
+      s.contextWindow = resp.data.contextWindow;
+    }
+    await this.refreshAndEmitTelemetry(s, false);
   }
 
   async setThinking(sessionId: string, level: string): Promise<void> {
     const s = this.requireSession(sessionId);
     await this.sendRpc(s, { type: 'set_thinking_level', level });
+    s.thinkingLevel = level;
+    await this.refreshAndEmitTelemetry(s, false);
   }
 
   setApprovalGate(sessionId: string, enabled: boolean): void {

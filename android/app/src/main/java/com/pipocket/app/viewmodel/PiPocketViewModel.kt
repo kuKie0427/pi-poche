@@ -53,6 +53,9 @@ data class PiPocketUiState(
     val currentFsPath: String = "~",
     val fsEntries: List<FsEntryItem> = emptyList(),
     val activeSession: SessionSummaryItem? = null,
+    val availableModels: List<AvailableModelItem> = emptyList(),
+    val availableThinkingLevels: List<String> = listOf("off", "low", "medium", "high"),
+    val telemetry: SessionTelemetryItem = SessionTelemetryItem(),
     val messages: List<ChatMessage> = emptyList(),
     val isStreaming: Boolean = false,
     val approvalGate: Boolean = false,
@@ -316,6 +319,41 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
         _ui.update { it.copy(isStreaming = false) }
     }
 
+    fun selectModel(model: AvailableModelItem) {
+        val session = _ui.value.activeSession ?: return
+        _ui.update { cur ->
+            cur.copy(
+                activeSession = session.copy(model = model.id),
+                telemetry = cur.telemetry.copy(
+                    modelProvider = model.provider,
+                    modelId = model.id,
+                    contextWindow = if (model.contextWindow > 0) model.contextWindow.toLong() else cur.telemetry.contextWindow,
+                ),
+            )
+        }
+        sendCmd("session_set_model") {
+            put("sessionId", session.id)
+            put("provider", model.provider)
+            put("modelId", model.id)
+        }
+        showToast("已切换模型 ${model.id}")
+    }
+
+    fun selectThinkingLevel(level: String) {
+        val session = _ui.value.activeSession ?: return
+        _ui.update { cur ->
+            cur.copy(
+                activeSession = session.copy(thinkingLevel = level),
+                telemetry = cur.telemetry.copy(thinkingLevel = level),
+            )
+        }
+        sendCmd("session_set_thinking") {
+            put("sessionId", session.id)
+            put("level", level)
+        }
+        showToast("思考强度已设为 $level")
+    }
+
     fun toggleApprovalGate() {
         val next = !_ui.value.approvalGate
         _ui.update { it.copy(approvalGate = next) }
@@ -460,11 +498,39 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                     fromTerminal = false,
                     lockedByTerminal = false,
                 )
+                val models = obj["availableModels"]?.jsonArray?.mapNotNull { el ->
+                    val m = el.jsonObject
+                    AvailableModelItem(
+                        provider = m["provider"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                        id = m["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                        name = m["name"]?.jsonPrimitive?.contentOrNull,
+                        contextWindow = m["contextWindow"]?.jsonPrimitive?.intOrNull ?: 0,
+                    )
+                } ?: _ui.value.availableModels
+                val levels = obj["availableThinkingLevels"]?.jsonArray?.map { it.jsonPrimitive.content }
+                    ?: _ui.value.availableThinkingLevels
+                val tel = obj["telemetry"]?.jsonObject?.let { parseTelemetry(it) } ?: _ui.value.telemetry
                 _ui.update { cur ->
                     val existing = cur.sessionsByProject[wsPath].orEmpty().filterNot { it.id == id || it.id == cur.activeSession?.id }
                     cur.copy(
                         activeSession = readySession,
+                        availableModels = models,
+                        availableThinkingLevels = levels,
+                        telemetry = tel,
                         sessionsByProject = cur.sessionsByProject + (wsPath to (listOf(readySession) + existing)),
+                    )
+                }
+            }
+            "session_telemetry" -> {
+                val telObj = obj["telemetry"]?.jsonObject ?: return
+                val parsed = parseTelemetry(telObj)
+                _ui.update { cur ->
+                    cur.copy(
+                        telemetry = parsed,
+                        activeSession = cur.activeSession?.copy(
+                            model = parsed.modelId ?: cur.activeSession.model,
+                            thinkingLevel = parsed.thinkingLevel ?: cur.activeSession.thinkingLevel,
+                        ),
                     )
                 }
             }
@@ -505,6 +571,19 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
             }
         }
     }
+
+    private fun parseTelemetry(o: JsonObject): SessionTelemetryItem = SessionTelemetryItem(
+        modelProvider = o["modelProvider"]?.jsonPrimitive?.contentOrNull,
+        modelId = o["modelId"]?.jsonPrimitive?.contentOrNull,
+        thinkingLevel = o["thinkingLevel"]?.jsonPrimitive?.contentOrNull,
+        inputTokens = o["inputTokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+        outputTokens = o["outputTokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+        cacheReadTokens = o["cacheReadTokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+        contextTokens = o["contextTokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+        contextWindow = o["contextWindow"]?.jsonPrimitive?.longOrNull ?: 0L,
+        ttftMs = o["ttftMs"]?.jsonPrimitive?.longOrNull,
+        tps = o["tps"]?.jsonPrimitive?.doubleOrNull,
+    )
 
     private fun applyPiRpcEvent(ev: JsonObject) {
         when (ev["type"]?.jsonPrimitive?.content) {

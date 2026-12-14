@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pipocket.app.service.RelayForegroundService
 import com.pipocket.app.ui.screens.ChatScreen
@@ -37,6 +38,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -82,6 +84,9 @@ class MainActivity : ComponentActivity() {
                             isStreaming = ui.isStreaming,
                             approvalGate = ui.approvalGate,
                             pendingApproval = ui.pendingApproval,
+                            availableModels = ui.availableModels,
+                            availableThinkingLevels = ui.availableThinkingLevels,
+                            telemetry = ui.telemetry,
                             slashCommands = ui.slashCommands,
                             fileSuggestions = ui.fileSuggestions,
                             changedFiles = ui.changedFiles,
@@ -90,6 +95,8 @@ class MainActivity : ComponentActivity() {
                             onSend = { vm.sendPrompt(it) },
                             onAbort = vm::abortTurn,
                             onForkAt = vm::forkSessionAt,
+                            onSelectModel = vm::selectModel,
+                            onSelectThinking = vm::selectThinkingLevel,
                             onToggleApprovalGate = vm::toggleApprovalGate,
                             onRespondApproval = vm::respondApproval,
                             onSearchFiles = vm::searchWorkspaceFiles,

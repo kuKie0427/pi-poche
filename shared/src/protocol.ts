@@ -87,6 +87,27 @@ export interface GitChangedFile {
   diff: string;
 }
 
+export interface AvailableModelInfo {
+  provider: string;
+  id: string;
+  name?: string;
+  contextWindow?: number;
+}
+
+export interface SessionTelemetry {
+  sessionId: string;
+  modelProvider?: string;
+  modelId?: string;
+  thinkingLevel?: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  contextTokens: number;
+  contextWindow: number;
+  ttftMs: number | null;
+  tps: number | null;
+}
+
 /** Decrypted Client -> Host Daemon commands */
 export type ClientToHostMessage =
   | { id: string; type: 'sync_since'; lastSeq: number }
@@ -147,7 +168,17 @@ export type HostToClientMessage =
   | { replyTo?: string; type: 'fs_read_file_result'; relativePath: string; content: string; truncated: boolean; totalLines: number }
   | { replyTo?: string; type: 'fs_search_files_result'; workspacePath: string; files: string[] }
   | { replyTo?: string; type: 'sessions_list_result'; workspacePath: string; sessions: SessionSummary[] }
-  | { replyTo?: string; type: 'session_ready'; session: SessionSummary; messages: unknown[]; commands: unknown[] }
+  | {
+      replyTo?: string;
+      type: 'session_ready';
+      session: SessionSummary;
+      messages: unknown[];
+      commands: unknown[];
+      availableModels: AvailableModelInfo[];
+      availableThinkingLevels: string[];
+      telemetry: SessionTelemetry;
+    }
+  | { replyTo?: string; type: 'session_telemetry'; telemetry: SessionTelemetry }
   | { replyTo?: string; type: 'session_changes_result'; workspacePath: string; branch: string | null; files: GitChangedFile[] }
   | { replyTo?: string; type: 'upload_ack'; uploadId: string; chunkIndex: number; completed: boolean; remoteRelativePath?: string }
   | { replyTo?: string; type: 'pi_rpc_event'; sessionId: string; event: unknown }

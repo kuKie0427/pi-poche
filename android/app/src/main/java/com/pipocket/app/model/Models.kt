@@ -51,6 +51,26 @@ data class SlashCommandItem(
     val source: String,
 )
 
+data class AvailableModelItem(
+    val provider: String,
+    val id: String,
+    val name: String? = null,
+    val contextWindow: Int = 0,
+)
+
+data class SessionTelemetryItem(
+    val modelProvider: String? = null,
+    val modelId: String? = null,
+    val thinkingLevel: String? = null,
+    val inputTokens: Long = 0,
+    val outputTokens: Long = 0,
+    val cacheReadTokens: Long = 0,
+    val contextTokens: Long = 0,
+    val contextWindow: Long = 0,
+    val ttftMs: Long? = null,
+    val tps: Double? = null,
+)
+
 data class PendingApproval(
     val sessionId: String,
     val requestId: String,
