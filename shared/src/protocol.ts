@@ -1,7 +1,7 @@
 import type { EncryptedEnvelope } from './e2ee.js';
 
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20MB limit
-export const MAX_RELAY_FRAME_BYTES = 512 * 1024;  // 512KB per WS frame
+export const MAX_RELAY_FRAME_BYTES = 16 * 1024 * 1024; // 16MB per WS frame
 
 /** Outer unencrypted frame routed by the stateless Relay */
 export type RelayWireMessage =

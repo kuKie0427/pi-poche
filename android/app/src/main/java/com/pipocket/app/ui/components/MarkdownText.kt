@@ -159,8 +159,25 @@ private fun InlineStyledText(
             val tok = m.value
             when {
                 tok.startsWith("**") && tok.endsWith("**") -> {
+                    val boldInner = tok.drop(2).dropLast(2)
+                    val codeRe = Regex("`[^`]+`")
+                    var bLast = 0
                     withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                        append(tok.drop(2).dropLast(2))
+                        for (cm in codeRe.findAll(boldInner)) {
+                            if (cm.range.first > bLast) append(boldInner.substring(bLast, cm.range.first))
+                            val cInner = cm.value.drop(1).dropLast(1)
+                            withStyle(
+                                SpanStyle(
+                                    fontFamily = FontFamily.Monospace,
+                                    background = codeBg,
+                                    fontSize = (fontSize.value - 1.5f).sp,
+                                ),
+                            ) {
+                                append(" $cInner ")
+                            }
+                            bLast = cm.range.last + 1
+                        }
+                        if (bLast < boldInner.length) append(boldInner.substring(bLast))
                     }
                 }
                 tok.startsWith("`") && tok.endsWith("`") -> {

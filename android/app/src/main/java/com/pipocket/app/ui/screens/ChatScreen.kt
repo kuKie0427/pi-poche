@@ -135,9 +135,38 @@ fun ChatScreen(
         FontSizeMode.LG -> 15.5.sp
     }
 
-    LaunchedEffect(messages.size) {
-        if (settings.autoScroll && messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    // Sticky-bottom auto-scroll:
+    // - Sticks to bottom while streaming if user is at bottom
+    // - Snaps to bottom when user sends a message
+    // - Stops immediately when user manually scrolls up
+    // - Resumes automatically when user scrolls back to bottom
+    var stickToBottom by remember { mutableStateOf(true) }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to !listState.canScrollForward }
+            .collect { (scrolling, atBottom) ->
+                if (scrolling && !atBottom) {
+                    stickToBottom = false
+                } else if (atBottom) {
+                    stickToBottom = true
+                }
+            }
+    }
+
+    val lastMsg = messages.lastOrNull()
+    val lastStep = lastMsg?.steps?.lastOrNull()
+    val lastStepLen = when (lastStep) {
+        is AssistantStep.Thinking -> lastStep.text.length
+        is AssistantStep.Text -> lastStep.text.length
+        is AssistantStep.Tool -> lastStep.action.detail.length + if (lastStep.action.live) 1 else 0
+        is AssistantStep.Skill -> lastStep.skill.name.length
+        null -> 0
+    }
+    val streamScrollKey = "${messages.size}:${lastMsg?.id}:${lastMsg?.text?.length}:${lastMsg?.steps?.size}:$lastStepLen"
+
+    LaunchedEffect(streamScrollKey, stickToBottom, settings.autoScroll) {
+        if (settings.autoScroll && stickToBottom && messages.isNotEmpty()) {
+            listState.scrollToItem(index = messages.lastIndex, scrollOffset = Int.MAX_VALUE / 2)
         }
     }
 
@@ -503,8 +532,14 @@ fun ChatScreen(
                                 if (showStop) onAbort()
                                 else if (draft.isNotBlank() || pendingImages.isNotEmpty()) {
                                     val toSend = draft.trim()
+                                    stickToBottom = true
                                     setDraftAtEnd("")
                                     onSend(toSend)
+                                    scope.launch {
+                                        if (messages.isNotEmpty()) {
+                                            listState.scrollToItem(index = messages.lastIndex, scrollOffset = Int.MAX_VALUE / 2)
+                                        }
+                                    }
                                 }
                             },
                             modifier = Modifier.size(34.dp),
@@ -945,6 +980,43 @@ fun ChatScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // Subtle floating "scroll to bottom" button when user scrolled up
+            AnimatedVisibility(
+                visible = !stickToBottom && messages.isNotEmpty(),
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 28.dp, bottom = 12.dp),
+            ) {
+                Surface(
+                    onClick = {
+                        stickToBottom = true
+                        scope.launch {
+                            if (messages.isNotEmpty()) {
+                                listState.animateScrollToItem(index = messages.lastIndex, scrollOffset = Int.MAX_VALUE / 2)
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 2.dp,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
+                    Box(
+                        modifier = Modifier.size(34.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "回到底部",
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

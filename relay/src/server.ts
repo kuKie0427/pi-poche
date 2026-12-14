@@ -79,8 +79,19 @@ export async function startRelayServer(options?: {
     }
   }
 
+  wss.on('error', (err) => {
+    console.error('[pi-pocket-relay] wss error:', err.message);
+  });
+
   wss.on('connection', (ws) => {
     let registered: PeerConn | null = null;
+
+    ws.on('error', (err) => {
+      console.error('[pi-pocket-relay] ws client error:', err.message);
+      try {
+        ws.terminate();
+      } catch {}
+    });
 
     ws.on('pong', () => {
       if (registered) registered.alive = true;
@@ -93,7 +104,7 @@ export async function startRelayServer(options?: {
           ? raw.reduce((n, b) => n + b.byteLength, 0)
           : raw.byteLength;
       if (size > MAX_RELAY_FRAME_BYTES) {
-        sendJson(ws, { type: 'error', code: 'frame_too_large', message: 'Frame exceeds 512KB limit' });
+        sendJson(ws, { type: 'error', code: 'frame_too_large', message: 'Frame exceeds 16MB limit' });
         ws.close(1009, 'Frame too large');
         return;
       }

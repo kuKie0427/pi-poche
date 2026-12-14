@@ -373,6 +373,23 @@ export class PiRpcManager {
     const telemetry = this.extractTelemetry(managed, statsResp?.data);
     managed.lastOutputTokens = telemetry.outputTokens;
 
+    const rawMessages: unknown[] = Array.isArray(msgsResp?.data?.messages) ? msgsResp.data.messages : [];
+    const compactedMessages = rawMessages.slice(-120).map((msg: any) => {
+      if (!msg || typeof msg !== 'object') return msg;
+      if (msg.role === 'toolResult' && Array.isArray(msg.content)) {
+        return {
+          ...msg,
+          content: msg.content.map((part: any) => {
+            if (part?.type === 'text' && typeof part.text === 'string' && part.text.length > 4000) {
+              return { ...part, text: `${part.text.slice(0, 4000)}\n…[truncated]` };
+            }
+            return part;
+          }),
+        };
+      }
+      return msg;
+    });
+
     return {
       session: {
         id: managed.sessionId,
@@ -385,7 +402,7 @@ export class PiRpcManager {
         source: 'daemon' as const,
         lockedByOtherProcess: false,
       },
-      messages: msgsResp?.data?.messages ?? [],
+      messages: compactedMessages,
       commands: cmdsResp?.data?.commands ?? [],
       availableModels,
       availableThinkingLevels,
