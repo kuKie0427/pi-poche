@@ -1,5 +1,10 @@
 package com.pipocket.app.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -22,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pipocket.app.data.PairedHostRecord
 import com.pipocket.app.model.FsEntryItem
+import com.pipocket.app.model.SessionSummaryItem
 import com.pipocket.app.net.ConnectionState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -31,20 +37,25 @@ fun WorkspacesScreen(
     activeHostId: String?,
     connectionState: ConnectionState,
     latestSeq: Long,
-    favorites: List<String>,
+    projects: List<String>,
+    sessionsByProject: Map<String, List<SessionSummaryItem>>,
     currentPath: String,
     fsEntries: List<FsEntryItem>,
     onSelectHost: (String) -> Unit,
     onPairUri: (String) -> Result<PairedHostRecord>,
     onBrowse: (String) -> Unit,
-    onToggleFavorite: (String) -> Unit,
-    onOpenWorkspace: (String) -> Unit,
+    onAddProject: (String) -> Unit,
+    onNewSession: (String) -> Unit,
+    onOpenSession: (SessionSummaryItem) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     var showHostSheet by remember { mutableStateOf(false) }
     var showPairDialog by remember { mutableStateOf(false) }
+    var showFolderPicker by remember { mutableStateOf(false) }
     var pairInput by remember { mutableStateOf("") }
     var pairError by remember { mutableStateOf<String?>(null) }
+
+    val collapsedProjects = remember { mutableStateMapOf<String, Boolean>() }
 
     val activeHost = hosts.firstOrNull { it.hostId == activeHostId }
     val statusColor = when (connectionState) {
@@ -92,99 +103,310 @@ fun WorkspacesScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (favorites.isNotEmpty()) {
-                item {
-                    Text("常用", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // Top bar of Project-Session Tree with "+" to add new project
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "项目与会话",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    IconButton(
+                        onClick = {
+                            onBrowse(currentPath.ifBlank { "~" })
+                            showFolderPicker = true
+                        },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "新建项目", modifier = Modifier.size(20.dp))
+                    }
                 }
-                items(favorites, key = { "fav-$it" }) { favPath ->
+            }
+
+            if (projects.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                            .clickable {
+                                onBrowse("~")
+                                showFolderPicker = true
+                            }
+                            .padding(vertical = 28.dp, horizontal = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.CreateNewFolder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(26.dp),
+                        )
+                        Text("还没有工作区项目", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "点击这里或右上角 + 选择电脑目录",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                items(projects, key = { it }) { projectPath ->
+                    val projectName = projectPath.substringAfterLast('/').ifEmpty { "/" }
+                    val isExpanded = collapsedProjects[projectPath] != true
+                    val sessions = sessionsByProject[projectPath].orEmpty()
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        // Project node row
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(11.dp))
+                                .clickable { collapsedProjects[projectPath] = isExpanded }
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                if (isExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Icon(
+                                Icons.Rounded.Folder,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    projectName,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    projectPath,
+                                    fontSize = 10.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            // "+" button on right side of project -> instant new session with default model
+                            IconButton(
+                                onClick = { onNewSession(projectPath) },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = "新建会话",
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+
+                        // Child session leaves
+                        AnimatedVisibility(
+                            visible = isExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 26.dp, end = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                if (sessions.isEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .clickable { onNewSession(projectPath) }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "暂无会话，点此或右侧 + 开始",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                } else {
+                                    sessions.forEach { sess ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
+                                                .clickable { onOpenSession(sess) }
+                                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(
+                                                if (sess.fromTerminal) Icons.Rounded.Terminal else Icons.Rounded.ChatBubbleOutline,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                sess.title,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (sess.lockedByTerminal) {
+                                                Text("占用中", fontSize = 10.sp, color = Color(0xFFD9A966))
+                                            }
+                                            Text(
+                                                sess.updatedLabel,
+                                                fontSize = 10.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Folder Picker Dialog for "+ 新建项目"
+    if (showFolderPicker) {
+        AlertDialog(
+            onDismissRequest = { showFolderPicker = false },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("选择工作区目录", fontSize = 15.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { onBrowse("~") }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("~", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        }
+                        TextButton(onClick = { onBrowse("/") }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("/", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Current path bar + up button
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                            .clickable { onOpenWorkspace(favPath) }
-                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(favPath.substringAfterLast('/').ifEmpty { "/" }, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Text(favPath, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (currentPath != "/" && currentPath != "~") {
+                            IconButton(
+                                onClick = {
+                                    val parent = currentPath.substringBeforeLast('/').ifEmpty { "/" }
+                                    onBrowse(parent)
+                                },
+                                modifier = Modifier.size(24.dp),
+                            ) {
+                                Icon(Icons.Rounded.ArrowUpward, contentDescription = "上一级", modifier = Modifier.size(16.dp))
+                            }
                         }
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("目录", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilledTonalButton(onClick = { onBrowse("~") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp), modifier = Modifier.height(28.dp)) {
-                            Text("~", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                        }
-                        FilledTonalButton(onClick = { onBrowse("/") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp), modifier = Modifier.height(28.dp)) {
-                            Text("/", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(currentPath, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { onOpenWorkspace(currentPath) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                        Text("选为工作区", fontSize = 11.sp)
-                    }
-                }
-            }
-
-            items(fsEntries, key = { it.path }) { entry ->
-                val isFav = entry.path in favorites
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onBrowse(entry.path) }
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(entry.name, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        entry.gitBranch?.let { br ->
-                            Text("git: $br", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    IconButton(onClick = { onToggleFavorite(entry.path) }, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            if (isFav) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                            contentDescription = "收藏",
-                            tint = if (isFav) Color(0xFFD9A966) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
+                        Text(
+                            currentPath,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                     }
-                    TextButton(onClick = { onOpenWorkspace(entry.path) }) {
-                        Text("打开", fontSize = 12.sp)
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (fsEntries.isEmpty()) {
+                            item {
+                                Text(
+                                    "当前目录下无子文件夹",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 12.dp),
+                                )
+                            }
+                        } else {
+                            items(fsEntries, key = { it.path }) { entry ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onBrowse(entry.path) }
+                                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(entry.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        entry.gitBranch?.let { br ->
+                                            Text("git: $br", fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            onAddProject(entry.path)
+                                            showFolderPicker = false
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) {
+                                        Text("添加", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            }
-        }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onAddProject(currentPath)
+                    showFolderPicker = false
+                }) {
+                    Text("选当前目录")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFolderPicker = false }) { Text("取消") }
+            },
+        )
     }
 
     if (showHostSheet) {
@@ -218,9 +440,7 @@ fun WorkspacesScreen(
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showHostSheet = false }) { Text("关闭") }
-            },
+            confirmButton = { TextButton(onClick = { showHostSheet = false }) { Text("关闭") } },
         )
     }
 
@@ -250,9 +470,7 @@ fun WorkspacesScreen(
                     }
                 }) { Text("绑定") }
             },
-            dismissButton = {
-                TextButton(onClick = { showPairDialog = false }) { Text("取消") }
-            },
+            dismissButton = { TextButton(onClick = { showPairDialog = false }) { Text("取消") } },
         )
     }
 }

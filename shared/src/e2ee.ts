@@ -76,7 +76,7 @@ export function decryptEnvelope<T = unknown>(aesKey: Buffer, envelope: Encrypted
   if (aesKey.length !== 32) {
     throw new Error('AES-256-GCM key must be 32 bytes');
   }
-  if (envelope.v !== 1) {
+  if (envelope.v !== undefined && envelope.v !== 1) {
     throw new Error(`Unsupported envelope version: ${String(envelope.v)}`);
   }
   const iv = Buffer.from(envelope.iv, 'base64');

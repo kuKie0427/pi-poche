@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pipocket.app.service.RelayForegroundService
 import com.pipocket.app.ui.screens.ChatScreen
-import com.pipocket.app.ui.screens.SessionsScreen
 import com.pipocket.app.ui.screens.SettingsScreen
 import com.pipocket.app.ui.screens.WorkspacesScreen
 import com.pipocket.app.ui.theme.PiPocketTheme
@@ -57,30 +56,22 @@ class MainActivity : ComponentActivity() {
             PiPocketTheme(themeMode = ui.settings.themeMode) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     when (val route = ui.route) {
-                        is ScreenRoute.Workspaces -> WorkspacesScreen(
+                        is ScreenRoute.Home -> WorkspacesScreen(
                             hosts = ui.hosts,
                             activeHostId = ui.activeHostId,
                             connectionState = ui.connectionState,
                             latestSeq = ui.latestSeq,
-                            favorites = ui.favorites,
+                            projects = ui.projects,
+                            sessionsByProject = ui.sessionsByProject,
                             currentPath = ui.currentFsPath,
                             fsEntries = ui.fsEntries,
                             onSelectHost = vm::selectHost,
                             onPairUri = vm::pairFromUri,
                             onBrowse = vm::browseDirectory,
-                            onToggleFavorite = vm::toggleFavorite,
-                            onOpenWorkspace = { path -> vm.navigate(ScreenRoute.Sessions(path)) },
-                            onOpenSettings = { vm.navigate(ScreenRoute.Settings(route)) },
-                        )
-
-                        is ScreenRoute.Sessions -> SessionsScreen(
-                            workspacePath = route.workspacePath,
-                            sessions = ui.sessions,
-                            onBack = { vm.navigate(ScreenRoute.Workspaces) },
-                            onCreateSession = { model, thinking, prompt ->
-                                vm.createSession(route.workspacePath, model, thinking, prompt)
-                            },
+                            onAddProject = vm::addProject,
+                            onNewSession = vm::createQuickSession,
                             onOpenSession = vm::openSession,
+                            onOpenSettings = { vm.navigate(ScreenRoute.Settings(route)) },
                         )
 
                         is ScreenRoute.Chat -> ChatScreen(
@@ -95,7 +86,7 @@ class MainActivity : ComponentActivity() {
                             fileSuggestions = ui.fileSuggestions,
                             changedFiles = ui.changedFiles,
                             activeFileModal = ui.activeFileModal,
-                            onBack = { vm.navigate(ScreenRoute.Sessions(route.workspacePath)) },
+                            onBack = { vm.navigate(ScreenRoute.Home) },
                             onSend = { vm.sendPrompt(it) },
                             onAbort = vm::abortTurn,
                             onForkAt = vm::forkSessionAt,

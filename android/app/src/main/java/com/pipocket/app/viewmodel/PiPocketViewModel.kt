@@ -36,23 +36,22 @@ private data class PairingUriPayload(
 )
 
 sealed interface ScreenRoute {
-    data object Workspaces : ScreenRoute
-    data class Sessions(val workspacePath: String) : ScreenRoute
+    data object Home : ScreenRoute
     data class Chat(val workspacePath: String, val sessionId: String) : ScreenRoute
     data class Settings(val returnTo: ScreenRoute) : ScreenRoute
 }
 
 data class PiPocketUiState(
-    val route: ScreenRoute = ScreenRoute.Workspaces,
+    val route: ScreenRoute = ScreenRoute.Home,
     val settings: AppSettings = AppSettings(),
     val hosts: List<PairedHostRecord> = emptyList(),
     val activeHostId: String? = null,
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
     val latestSeq: Long = 0,
-    val favorites: List<String> = emptyList(),
+    val projects: List<String> = emptyList(),
+    val sessionsByProject: Map<String, List<SessionSummaryItem>> = emptyMap(),
     val currentFsPath: String = "~",
     val fsEntries: List<FsEntryItem> = emptyList(),
-    val sessions: List<SessionSummaryItem> = emptyList(),
     val activeSession: SessionSummaryItem? = null,
     val messages: List<ChatMessage> = emptyList(),
     val isStreaming: Boolean = false,
@@ -97,14 +96,17 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
             }
         }
         viewModelScope.launch {
-            combine(store.hostsFlow, store.activeHostIdFlow, store.favoritesFlow) { hosts, activeId, favs ->
-                Triple(hosts, activeId, favs)
-            }.collect { (hosts, activeId, favs) ->
+            combine(store.hostsFlow, store.activeHostIdFlow, store.favoritesFlow) { hosts, activeId, projects ->
+                Triple(hosts, activeId, projects)
+            }.collect { (hosts, activeId, projects) ->
                 val resolvedId = activeId ?: hosts.firstOrNull()?.hostId
-                _ui.update { it.copy(hosts = hosts, activeHostId = resolvedId, favorites = favs) }
+                _ui.update { it.copy(hosts = hosts, activeHostId = resolvedId, projects = projects) }
                 val active = hosts.firstOrNull { it.hostId == resolvedId }
                 if (active != null && relay.state.value == ConnectionState.DISCONNECTED) {
                     connectHost(active)
+                }
+                if (relay.state.value == ConnectionState.CONNECTED) {
+                    projects.forEach { loadSessions(it) }
                 }
             }
         }
@@ -113,6 +115,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 _ui.update { it.copy(connectionState = conn) }
                 if (conn == ConnectionState.CONNECTED) {
                     browseDirectory(_ui.value.currentFsPath)
+                    _ui.value.projects.forEach { loadSessions(it) }
                 }
             }
         }
@@ -180,15 +183,28 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { store.saveSettings(settings) }
     }
 
-    fun toggleFavorite(path: String) {
-        viewModelScope.launch { store.toggleFavorite(path) }
+    fun addProject(path: String) {
+        viewModelScope.launch {
+            if (path !in _ui.value.projects) {
+                store.toggleFavorite(path)
+            }
+            loadSessions(path)
+            showToast("已添加项目 ${path.substringAfterLast('/').ifEmpty { "/" }}")
+        }
+    }
+
+    fun removeProject(path: String) {
+        viewModelScope.launch {
+            if (path in _ui.value.projects) {
+                store.toggleFavorite(path)
+            }
+        }
     }
 
     fun navigate(route: ScreenRoute) {
         _ui.update { it.copy(route = route) }
         when (route) {
-            is ScreenRoute.Workspaces -> browseDirectory(_ui.value.currentFsPath)
-            is ScreenRoute.Sessions -> loadSessions(route.workspacePath)
+            is ScreenRoute.Home -> _ui.value.projects.forEach { loadSessions(it) }
             is ScreenRoute.Chat -> requestWorkspaceChanges(route.workspacePath)
             is ScreenRoute.Settings -> Unit
         }
@@ -203,31 +219,28 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
         sendCmd("sessions_list") { put("workspacePath", workspacePath) }
     }
 
-    fun createSession(workspacePath: String, model: String, thinkingLevel: String, initialPrompt: String) {
+    fun createQuickSession(workspacePath: String) {
         val tempId = "sess-${System.currentTimeMillis()}"
         val summary = SessionSummaryItem(
             id = tempId,
-            title = initialPrompt.ifBlank { "新会话" }.take(24),
+            title = "新会话",
             workspacePath = workspacePath,
-            model = model,
-            thinkingLevel = thinkingLevel,
+            model = "default",
+            thinkingLevel = "medium",
         )
-        _ui.update {
-            it.copy(
+        _ui.update { cur ->
+            val currentList = cur.sessionsByProject[workspacePath].orEmpty()
+            cur.copy(
                 activeSession = summary,
+                sessionsByProject = cur.sessionsByProject + (workspacePath to (listOf(summary) + currentList)),
                 messages = emptyList(),
                 route = ScreenRoute.Chat(workspacePath, tempId),
             )
         }
         sendCmd("session_create") {
             put("workspacePath", workspacePath)
-            put("model", model)
-            put("thinkingLevel", thinkingLevel)
-            if (initialPrompt.isNotBlank()) put("name", initialPrompt.take(24))
         }
-        if (initialPrompt.isNotBlank()) {
-            sendPrompt(initialPrompt)
-        }
+        requestWorkspaceChanges(workspacePath)
     }
 
     fun openSession(session: SessionSummaryItem) {
@@ -257,11 +270,12 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
             id = "fork-${System.currentTimeMillis()}",
             title = "分支 · ${session.title.removePrefix("分支 · ")}",
         )
-        _ui.update {
-            it.copy(
+        _ui.update { cur ->
+            val currentList = cur.sessionsByProject[forked.workspacePath].orEmpty()
+            cur.copy(
                 activeSession = forked,
-                messages = it.messages.take(messageIndex + 1),
-                sessions = listOf(forked) + it.sessions,
+                messages = cur.messages.take(messageIndex + 1),
+                sessionsByProject = cur.sessionsByProject + (forked.workspacePath to (listOf(forked) + currentList)),
                 route = ScreenRoute.Chat(forked.workspacePath, forked.id),
             )
         }
@@ -414,20 +428,45 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 _ui.update { it.copy(fileSuggestions = files) }
             }
             "sessions_list_result" -> {
+                val wsPath = obj["workspacePath"]?.jsonPrimitive?.content ?: return
                 val list = obj["sessions"]?.jsonArray?.mapNotNull { el ->
                     val o = el.jsonObject
                     SessionSummaryItem(
                         id = o["id"]?.jsonPrimitive?.content ?: return@mapNotNull null,
                         sessionFile = o["sessionFile"]?.jsonPrimitive?.contentOrNull,
                         title = o["title"]?.jsonPrimitive?.content ?: "会话",
-                        workspacePath = o["workspacePath"]?.jsonPrimitive?.content ?: "",
-                        model = o["model"]?.jsonPrimitive?.contentOrNull ?: "claude-sonnet-4-6",
+                        workspacePath = o["workspacePath"]?.jsonPrimitive?.content ?: wsPath,
+                        model = o["model"]?.jsonPrimitive?.contentOrNull ?: "default",
                         thinkingLevel = o["thinkingLevel"]?.jsonPrimitive?.contentOrNull ?: "medium",
                         fromTerminal = o["source"]?.jsonPrimitive?.content == "terminal",
                         lockedByTerminal = o["lockedByOtherProcess"]?.jsonPrimitive?.booleanOrNull ?: false,
                     )
                 } ?: emptyList()
-                _ui.update { it.copy(sessions = list) }
+                _ui.update { cur ->
+                    cur.copy(sessionsByProject = cur.sessionsByProject + (wsPath to list))
+                }
+            }
+            "session_ready" -> {
+                val sObj = obj["session"]?.jsonObject ?: return
+                val id = sObj["id"]?.jsonPrimitive?.content ?: return
+                val wsPath = sObj["workspacePath"]?.jsonPrimitive?.content ?: _ui.value.activeSession?.workspacePath.orEmpty()
+                val readySession = SessionSummaryItem(
+                    id = id,
+                    sessionFile = sObj["sessionFile"]?.jsonPrimitive?.contentOrNull,
+                    title = sObj["title"]?.jsonPrimitive?.content ?: "新会话",
+                    workspacePath = wsPath,
+                    model = sObj["model"]?.jsonPrimitive?.contentOrNull ?: "default",
+                    thinkingLevel = sObj["thinkingLevel"]?.jsonPrimitive?.contentOrNull ?: "medium",
+                    fromTerminal = false,
+                    lockedByTerminal = false,
+                )
+                _ui.update { cur ->
+                    val existing = cur.sessionsByProject[wsPath].orEmpty().filterNot { it.id == id || it.id == cur.activeSession?.id }
+                    cur.copy(
+                        activeSession = readySession,
+                        sessionsByProject = cur.sessionsByProject + (wsPath to (listOf(readySession) + existing)),
+                    )
+                }
             }
             "session_changes_result" -> {
                 val branch = obj["branch"]?.jsonPrimitive?.contentOrNull
