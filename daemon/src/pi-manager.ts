@@ -296,17 +296,40 @@ export class PiRpcManager {
         return;
       }
 
-      if (parsed.type === 'extension_ui_request' && parsed.method === 'confirm') {
-        if (managed.approvalGate) {
+      if (parsed.type === 'extension_ui_request') {
+        if (parsed.method === 'confirm') {
+          if (managed.approvalGate) {
+            this.emitEvent({
+              type: 'approval_request',
+              sessionId: managed.sessionId,
+              requestId: parsed.id,
+              title: parsed.title || '确认执行',
+              command: parsed.message || '',
+            });
+          } else {
+            proc.stdin.write(`${JSON.stringify({ type: 'extension_ui_response', id: parsed.id, confirmed: true })}\n`);
+          }
+          return;
+        }
+        if (
+          parsed.method === 'select' ||
+          parsed.method === 'input' ||
+          parsed.method === 'editor' ||
+          parsed.method === 'notify'
+        ) {
           this.emitEvent({
-            type: 'approval_request',
+            type: 'extension_ui_request',
             sessionId: managed.sessionId,
             requestId: parsed.id,
-            title: parsed.title || '确认执行',
-            command: parsed.message || '',
+            method: parsed.method,
+            title: parsed.title,
+            message: parsed.message,
+            options: Array.isArray(parsed.options) ? parsed.options.map(String) : undefined,
+            placeholder: parsed.placeholder,
+            prefill: parsed.prefill,
+            notifyType: parsed.notifyType,
           });
-        } else {
-          proc.stdin.write(`${JSON.stringify({ type: 'extension_ui_response', id: parsed.id, confirmed: true })}\n`);
+          return;
         }
         return;
       }
@@ -529,6 +552,23 @@ export class PiRpcManager {
   respondApproval(sessionId: string, requestId: string, confirmed: boolean): void {
     const s = this.requireSession(sessionId);
     s.proc.stdin.write(`${JSON.stringify({ type: 'extension_ui_response', id: requestId, confirmed })}\n`);
+  }
+
+  respondExtensionUi(
+    sessionId: string,
+    requestId: string,
+    payload: { value?: string; confirmed?: boolean; cancelled?: boolean },
+  ): void {
+    const s = this.requireSession(sessionId);
+    const out: Record<string, unknown> = { type: 'extension_ui_response', id: requestId };
+    if (payload.cancelled) {
+      out.cancelled = true;
+    } else if (typeof payload.confirmed === 'boolean') {
+      out.confirmed = payload.confirmed;
+    } else {
+      out.value = payload.value ?? '';
+    }
+    s.proc.stdin.write(`${JSON.stringify(out)}\n`);
   }
 
   async fork(sessionId: string, entryId: string): Promise<any> {

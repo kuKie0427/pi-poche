@@ -144,6 +144,15 @@ export type ClientToHostMessage =
   | { id: string; type: 'approval_response'; sessionId: string; requestId: string; confirmed: boolean }
   | {
       id: string;
+      type: 'extension_ui_response';
+      sessionId: string;
+      requestId: string;
+      value?: string;
+      confirmed?: boolean;
+      cancelled?: boolean;
+    }
+  | {
+      id: string;
       type: 'upload_chunk';
       workspacePath: string;
       uploadId: string;
@@ -191,6 +200,19 @@ export type HostToClientMessage =
       requestId: string;
       title: string;
       command: string;
+    }
+  | {
+      replyTo?: string;
+      type: 'extension_ui_request';
+      sessionId: string;
+      requestId: string;
+      method: 'select' | 'confirm' | 'input' | 'editor' | 'notify';
+      title?: string;
+      message?: string;
+      options?: string[];
+      placeholder?: string;
+      prefill?: string;
+      notifyType?: 'info' | 'warning' | 'error';
     }
   | {
       replyTo?: string;

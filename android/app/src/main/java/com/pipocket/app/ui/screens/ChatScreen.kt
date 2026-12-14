@@ -67,6 +67,7 @@ fun ChatScreen(
     isStreaming: Boolean,
     approvalGate: Boolean,
     pendingApproval: PendingApproval?,
+    pendingUiRequest: PendingExtensionUiRequest?,
     availableModels: List<AvailableModelItem>,
     availableThinkingLevels: List<String>,
     telemetry: SessionTelemetryItem,
@@ -85,6 +86,8 @@ fun ChatScreen(
     onSelectThinking: (String) -> Unit,
     onToggleApprovalGate: () -> Unit,
     onRespondApproval: (Boolean) -> Unit,
+    onRespondUiValue: (String) -> Unit,
+    onCancelUiRequest: () -> Unit,
     onSearchFiles: (String) -> Unit,
     onClickFileRef: (String) -> Unit,
     onDismissFileModal: () -> Unit,
@@ -1238,6 +1241,80 @@ fun ChatScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { activeSubagentModal = null }) { Text("关闭") } },
+        )
+    }
+
+    // Interactive Extension UI Request Modal (ask_question: select / input / editor)
+    pendingUiRequest?.let { req ->
+        var inputValue by remember(req.requestId) { mutableStateOf(req.prefill.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = onCancelUiRequest,
+            title = {
+                Text(
+                    text = req.title,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 21.sp,
+                )
+            },
+            text = {
+                when (req.method) {
+                    "select" -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            itemsIndexed(req.options, key = { idx, opt -> "$idx:$opt" }) { _, option ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                                        .clickable { onRespondUiValue(option) }
+                                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = option,
+                                        fontSize = 13.sp,
+                                        lineHeight = 19.sp,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        OutlinedTextField(
+                            value = inputValue,
+                            onValueChange = { inputValue = it },
+                            placeholder = { Text(req.placeholder ?: "输入你的回答…", fontSize = 13.sp) },
+                            singleLine = req.method == "input",
+                            minLines = if (req.method == "editor") 3 else 1,
+                            maxLines = if (req.method == "editor") 6 else 1,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (req.method != "select") {
+                    Button(
+                        onClick = { onRespondUiValue(inputValue) },
+                        enabled = inputValue.isNotBlank(),
+                    ) { Text("提交") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onCancelUiRequest) { Text("取消") }
+            },
         )
     }
 

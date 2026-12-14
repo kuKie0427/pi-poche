@@ -215,6 +215,13 @@ if (cmd === 'start') {
         case 'approval_response':
           piManager.respondApproval(msg.sessionId, msg.requestId, msg.confirmed);
           break;
+        case 'extension_ui_response':
+          piManager.respondExtensionUi(msg.sessionId, msg.requestId, {
+            value: msg.value,
+            confirmed: msg.confirmed,
+            cancelled: msg.cancelled,
+          });
+          break;
         case 'session_fork':
           await piManager.fork(msg.sessionId, msg.entryId);
           break;

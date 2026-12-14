@@ -78,6 +78,17 @@ data class PendingApproval(
     val command: String,
 )
 
+data class PendingExtensionUiRequest(
+    val sessionId: String,
+    val requestId: String,
+    val method: String, // select | input | editor | confirm
+    val title: String,
+    val message: String = "",
+    val options: List<String> = emptyList(),
+    val placeholder: String? = null,
+    val prefill: String? = null,
+)
+
 data class PendingImageAttachment(
     val id: String,
     val name: String,

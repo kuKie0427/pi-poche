@@ -65,6 +65,7 @@ data class PiPocketUiState(
     val isStreaming: Boolean = false,
     val approvalGate: Boolean = false,
     val pendingApproval: PendingApproval? = null,
+    val pendingUiRequest: PendingExtensionUiRequest? = null,
     val slashCommands: List<SlashCommandItem> = DEFAULT_COMMANDS,
     val fileSuggestions: List<String> = emptyList(),
     val changesBranch: String? = null,
@@ -541,6 +542,27 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun respondExtensionUiValue(value: String) {
+        val req = _ui.value.pendingUiRequest ?: return
+        _ui.update { it.copy(pendingUiRequest = null) }
+        sendCmd("extension_ui_response") {
+            put("sessionId", req.sessionId)
+            put("requestId", req.requestId)
+            put("value", value)
+        }
+        updateLiveStatus("正在处理回答…")
+    }
+
+    fun cancelExtensionUiRequest() {
+        val req = _ui.value.pendingUiRequest ?: return
+        _ui.update { it.copy(pendingUiRequest = null) }
+        sendCmd("extension_ui_response") {
+            put("sessionId", req.sessionId)
+            put("requestId", req.requestId)
+            put("cancelled", true)
+        }
+    }
+
     fun searchWorkspaceFiles(query: String) {
         val ws = _ui.value.activeSession?.workspacePath ?: return
         sendCmd("fs_search_files") {
@@ -766,6 +788,29 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 updateLiveStatus("等待 Bash 审批")
                 if (!isAppInForeground) {
                     RelayForegroundService.notifyAlert(getApplication(), "需要 Bash 执行审批", req.command.take(80))
+                }
+            }
+            "extension_ui_request" -> {
+                val method = obj["method"]?.jsonPrimitive?.contentOrNull ?: return
+                if (method == "notify") {
+                    val msg = obj["message"]?.jsonPrimitive?.contentOrNull
+                    if (!msg.isNullOrBlank()) showToast(msg)
+                    return
+                }
+                val req = PendingExtensionUiRequest(
+                    sessionId = obj["sessionId"]?.jsonPrimitive?.contentOrNull ?: "",
+                    requestId = obj["requestId"]?.jsonPrimitive?.contentOrNull ?: "",
+                    method = method,
+                    title = obj["title"]?.jsonPrimitive?.contentOrNull ?: "请确认",
+                    message = obj["message"]?.jsonPrimitive?.contentOrNull ?: "",
+                    options = (obj["options"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList(),
+                    placeholder = obj["placeholder"]?.jsonPrimitive?.contentOrNull,
+                    prefill = obj["prefill"]?.jsonPrimitive?.contentOrNull,
+                )
+                _ui.update { it.copy(pendingUiRequest = req) }
+                updateLiveStatus("等待你的回答")
+                if (!isAppInForeground) {
+                    RelayForegroundService.notifyAlert(getApplication(), "Pi 等待你的回答", req.title.take(80), idOffset = 2)
                 }
             }
             "http_tunnel_response" -> {
