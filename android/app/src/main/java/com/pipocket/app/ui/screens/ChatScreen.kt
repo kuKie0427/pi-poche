@@ -7,6 +7,13 @@ import android.webkit.WebView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -65,6 +72,7 @@ fun ChatScreen(
     messages: List<ChatMessage>,
     settings: AppSettings,
     isStreaming: Boolean,
+    agentPhase: String,
     approvalGate: Boolean,
     pendingApproval: PendingApproval?,
     pendingUiRequest: PendingExtensionUiRequest?,
@@ -146,14 +154,20 @@ fun ChatScreen(
     var stickToBottom by remember { mutableStateOf(true) }
 
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress to !listState.canScrollForward }
-            .collect { (scrolling, atBottom) ->
-                if (scrolling && !atBottom) {
-                    stickToBottom = false
-                } else if (atBottom) {
-                    stickToBottom = true
-                }
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()
+            val nearBottom = lastVisible == null ||
+                (lastVisible.index >= (layout.totalItemsCount - 1).coerceAtLeast(0) &&
+                    (lastVisible.offset + lastVisible.size) <= layout.viewportEndOffset + 120)
+            listState.isScrollInProgress to nearBottom
+        }.collect { (scrolling, nearBottom) ->
+            if (scrolling && !nearBottom) {
+                stickToBottom = false
+            } else if (nearBottom) {
+                stickToBottom = true
             }
+        }
     }
 
     val lastMsg = messages.lastOrNull()
@@ -165,11 +179,12 @@ fun ChatScreen(
         is AssistantStep.Skill -> lastStep.skill.name.length
         null -> 0
     }
-    val streamScrollKey = "${messages.size}:${lastMsg?.id}:${lastMsg?.text?.length}:${lastMsg?.steps?.size}:$lastStepLen"
+    val streamScrollKey = "${messages.size}:${lastMsg?.id}:${lastMsg?.text?.length}:${lastMsg?.steps?.size}:$lastStepLen:$isStreaming:$agentPhase"
 
     LaunchedEffect(streamScrollKey, stickToBottom, settings.autoScroll) {
         if (settings.autoScroll && stickToBottom && messages.isNotEmpty()) {
-            listState.scrollToItem(index = messages.lastIndex, scrollOffset = Int.MAX_VALUE / 2)
+            val targetIndex = if (isStreaming) messages.size else messages.lastIndex
+            listState.scrollToItem(index = targetIndex, scrollOffset = Int.MAX_VALUE / 2)
         }
     }
 
@@ -198,7 +213,7 @@ fun ChatScreen(
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (isStreaming) {
-                                Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF6EC49C)))
+                                BreathingStatusDot()
                             }
                             Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -607,13 +622,14 @@ fun ChatScreen(
                                                     modifier = Modifier.clickable { open = !open },
                                                 )
                                                 AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                                                    Text(
-                                                        text = step.text,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        fontSize = 11.5.sp,
-                                                        lineHeight = 18.sp,
-                                                        modifier = Modifier.padding(start = 12.dp),
-                                                    )
+                                                    Box(modifier = Modifier.padding(start = 12.dp)) {
+                                                        MarkdownText(
+                                                            markdown = step.text,
+                                                            fontSize = 11.5.sp,
+                                                            codeWrap = settings.codeWrap,
+                                                            onClickFileRef = onClickFileRef,
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -986,6 +1002,14 @@ fun ChatScreen(
                                 }
                             }
                         }
+                    }
+                }
+
+                if (isStreaming) {
+                    item(key = "__agent_live_status__") {
+                        AgentLiveStatusRow(
+                            phase = agentPhase.ifBlank { "正在工作" },
+                        )
                     }
                 }
             }
@@ -1427,6 +1451,87 @@ fun ChatScreen(
             },
             confirmButton = { TextButton(onClick = { showThinkingDialog = false }) { Text("关闭") } },
         )
+    }
+}
+
+@Composable
+private fun BreathingStatusDot() {
+    val transition = rememberInfiniteTransition(label = "topDot")
+    val alpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "topDotAlpha",
+    )
+    Box(
+        modifier = Modifier
+            .size(7.dp)
+            .clip(CircleShape)
+            .background(Color(0xFF6EC49C).copy(alpha = alpha)),
+    )
+}
+
+@Composable
+private fun AgentLiveStatusRow(phase: String) {
+    val transition = rememberInfiniteTransition(label = "agentDots")
+    val d0 by transition.animateFloat(
+        initialValue = 0.22f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 720, delayMillis = 0, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "dot0",
+    )
+    val d1 by transition.animateFloat(
+        initialValue = 0.22f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 720, delayMillis = 180, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "dot1",
+    )
+    val d2 by transition.animateFloat(
+        initialValue = 0.22f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 720, delayMillis = 360, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "dot2",
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf(d0, d1, d2).forEach { a ->
+                Box(
+                    modifier = Modifier
+                        .size(4.5.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF6EC49C).copy(alpha = a)),
+                )
+            }
+        }
+        Crossfade(targetState = phase, label = "phaseLabel") { label ->
+            Text(
+                text = label,
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

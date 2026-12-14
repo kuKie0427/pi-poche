@@ -125,6 +125,7 @@ class MainActivity : ComponentActivity() {
                             messages = ui.messages,
                             settings = ui.settings,
                             isStreaming = ui.isStreaming,
+                            agentPhase = ui.agentPhase,
                             approvalGate = ui.approvalGate,
                             pendingApproval = ui.pendingApproval,
                             pendingUiRequest = ui.pendingUiRequest,

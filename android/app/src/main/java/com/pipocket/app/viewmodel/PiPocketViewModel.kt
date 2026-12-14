@@ -63,6 +63,7 @@ data class PiPocketUiState(
     val draftsBySession: Map<String, String> = emptyMap(),
     val pendingImages: List<PendingImageAttachment> = emptyList(),
     val isStreaming: Boolean = false,
+    val agentPhase: String = "",
     val approvalGate: Boolean = false,
     val pendingApproval: PendingApproval? = null,
     val pendingUiRequest: PendingExtensionUiRequest? = null,
@@ -457,6 +458,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
             cur.copy(
                 messages = cur.messages + userMsg,
                 isStreaming = true,
+                agentPhase = "正在思考",
                 pendingImages = emptyList(),
                 draftsBySession = cleanedDrafts,
             )
@@ -484,7 +486,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
     fun abortTurn() {
         val session = _ui.value.activeSession ?: return
         sendCmd("session_abort") { put("sessionId", session.id) }
-        _ui.update { it.copy(isStreaming = false) }
+        _ui.update { it.copy(isStreaming = false, agentPhase = "") }
     }
 
     fun selectModel(model: AvailableModelItem) {
@@ -1066,10 +1068,30 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
             } else step
         }
 
+    private fun clearQueuedBadges(messages: List<ChatMessage>): List<ChatMessage> =
+        if (messages.any { it.queued }) messages.map { if (it.queued) it.copy(queued = false) else it } else messages
+
+    private fun friendlyToolPhase(toolName: String): String = when (toolName.lowercase()) {
+        "bash" -> "正在执行命令"
+        "read" -> "正在读取文件"
+        "edit" -> "正在编辑代码"
+        "write" -> "正在写入文件"
+        "grep", "find", "ls" -> "正在检索代码"
+        "outline" -> "正在分析结构"
+        "ask_question" -> "等待你的回答"
+        else -> "正在调用 $toolName"
+    }
+
     private fun applyPiRpcEvent(ev: JsonObject) {
         when (ev["type"]?.jsonPrimitive?.content) {
             "agent_start" -> {
-                _ui.update { it.copy(isStreaming = true) }
+                _ui.update { cur ->
+                    cur.copy(
+                        isStreaming = true,
+                        agentPhase = cur.agentPhase.ifBlank { "正在思考" },
+                        messages = clearQueuedBadges(cur.messages),
+                    )
+                }
             }
             "turn_end" -> {
                 val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
@@ -1081,14 +1103,14 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                         val fixedSteps = finalizeLiveThinking(last.steps, elapsed)
                         list[list.lastIndex] = last.copy(steps = fixedSteps)
                     }
-                    cur.copy(messages = list)
+                    cur.copy(messages = list, agentPhase = "正在继续")
                 }
             }
             "agent_end" -> {
                 val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
                 thinkingStartMs = 0L
                 _ui.update { cur ->
-                    val list = cur.messages.toMutableList()
+                    val list = clearQueuedBadges(cur.messages).toMutableList()
                     val last = list.lastOrNull()
                     if (last != null && !last.isUser) {
                         val fixedSteps = finalizeLiveThinking(last.steps, elapsed).map { step ->
@@ -1098,7 +1120,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                         }
                         list[list.lastIndex] = last.copy(steps = fixedSteps)
                     }
-                    cur.copy(isStreaming = false, messages = list)
+                    cur.copy(isStreaming = false, agentPhase = "", messages = list)
                 }
                 updateLiveStatus("已连接")
                 if (!isAppInForeground) {
@@ -1123,6 +1145,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                         val prevElapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
                         thinkingStartMs = System.currentTimeMillis()
                         updateLiveStatus("正在思考…")
+                        _ui.update { it.copy(isStreaming = true, agentPhase = "正在思考", messages = clearQueuedBadges(it.messages)) }
                         updateLastAssistant { msg ->
                             val closed = finalizeLiveThinking(msg.steps, prevElapsed)
                             val newStep = AssistantStep.Thinking(
@@ -1178,6 +1201,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                         val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
                         thinkingStartMs = 0L
                         updateLiveStatus("正在回复…")
+                        _ui.update { it.copy(isStreaming = true, agentPhase = "正在回复", messages = clearQueuedBadges(it.messages)) }
                         updateLastAssistant { msg ->
                             msg.copy(steps = finalizeLiveThinking(msg.steps, elapsed))
                         }
@@ -1210,7 +1234,9 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 val target = extractToolTarget(toolName, args)
                 val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
                 if (thinkingStartMs > 0L) thinkingStartMs = 0L
-                updateLiveStatus("执行 $toolName…")
+                val phaseLabel = friendlyToolPhase(toolName)
+                updateLiveStatus("$phaseLabel…")
+                _ui.update { it.copy(isStreaming = true, agentPhase = phaseLabel, messages = clearQueuedBadges(it.messages)) }
                 updateLastAssistant { msg ->
                     val steps = finalizeLiveThinking(msg.steps, elapsed).toMutableList()
                     val isSkill = toolName == "read" && (target.endsWith("SKILL.md") || target.contains("/skills/"))
@@ -1253,6 +1279,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                     durationMs != null -> formatElapsed(durationMs)
                     else -> "完成"
                 }
+                _ui.update { it.copy(agentPhase = "正在分析结果") }
                 updateLastAssistant { msg ->
                     val updated = msg.steps.map { step ->
                         if (step is AssistantStep.Tool && step.action.id == toolCallId) {
