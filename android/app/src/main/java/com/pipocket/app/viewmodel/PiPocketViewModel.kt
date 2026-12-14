@@ -446,12 +446,14 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
             queued = streaming,
             previews = allImages.map { InlinePreview.ImagePreview(it.name, it.base64Data, it.mimeType) },
         )
-        _ui.update {
-            it.copy(
-                messages = it.messages + userMsg,
+        _ui.update { cur ->
+            val routeSessionId = (cur.route as? ScreenRoute.Chat)?.sessionId
+            val cleanedDrafts = cur.draftsBySession - session.id - listOfNotNull(routeSessionId)
+            cur.copy(
+                messages = cur.messages + userMsg,
                 isStreaming = true,
                 pendingImages = emptyList(),
-                draftsBySession = it.draftsBySession - session.id,
+                draftsBySession = cleanedDrafts,
             )
         }
         updateLiveStatus("正在处理请求…")
@@ -701,12 +703,22 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                         historyMsgs != null && cur.messages.isEmpty() -> emptyList()
                         else -> cur.messages
                     }
+                    val curRoute = cur.route
+                    val nextRoute = if (curRoute is ScreenRoute.Chat && curRoute.workspacePath == wsPath) {
+                        ScreenRoute.Chat(wsPath, id)
+                    } else curRoute
+                    val oldRouteId = (curRoute as? ScreenRoute.Chat)?.sessionId
+                    val migratedDrafts = if (oldRouteId != null && oldRouteId != id && cur.draftsBySession.containsKey(oldRouteId)) {
+                        (cur.draftsBySession - oldRouteId) + (id to cur.draftsBySession[oldRouteId].orEmpty())
+                    } else cur.draftsBySession
                     cur.copy(
+                        route = nextRoute,
                         activeSession = readySession,
                         availableModels = models,
                         availableThinkingLevels = levels,
                         telemetry = tel,
                         messages = resolvedMessages,
+                        draftsBySession = migratedDrafts,
                         slashCommands = cmds ?: cur.slashCommands,
                         sessionsByProject = cur.sessionsByProject + (wsPath to (listOf(readySession) + existing)),
                     )
@@ -828,42 +840,54 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 "assistant" -> {
                     val contentArr = runCatching { m["content"]?.jsonArray }.getOrNull()
                     val textParts = mutableListOf<String>()
-                    val thinkingParts = mutableListOf<String>()
-                    val tools = mutableListOf<ToolAction>()
-                    var skill: SkillTrigger? = null
+                    val stepList = mutableListOf<AssistantStep>()
 
-                    contentArr?.forEach { blockEl ->
-                        val b = runCatching { blockEl.jsonObject }.getOrNull() ?: return@forEach
+                    contentArr?.forEachIndexed { bIdx, blockEl ->
+                        val b = runCatching { blockEl.jsonObject }.getOrNull() ?: return@forEachIndexed
                         when (b["type"]?.jsonPrimitive?.contentOrNull) {
                             "text" -> {
-                                val t = b["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                                if (t.isNotEmpty()) textParts.add(t)
+                                val t = b["text"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                                if (t.isNotEmpty()) {
+                                    textParts.add(t)
+                                    stepList.add(AssistantStep.Text(t))
+                                }
                             }
                             "thinking" -> {
-                                val t = b["thinking"]?.jsonPrimitive?.contentOrNull
+                                val t = (b["thinking"]?.jsonPrimitive?.contentOrNull
                                     ?: b["text"]?.jsonPrimitive?.contentOrNull
-                                    ?: ""
-                                if (t.isNotEmpty()) thinkingParts.add(t)
+                                    ?: "").trim()
+                                if (t.isNotEmpty()) {
+                                    stepList.add(
+                                        AssistantStep.Thinking(
+                                            id = "hist-th-$idx-$bIdx",
+                                            duration = "思考过程",
+                                            live = false,
+                                            text = t,
+                                        ),
+                                    )
+                                }
                             }
                             "toolCall" -> {
-                                val callId = b["id"]?.jsonPrimitive?.contentOrNull ?: "hist-tc-$idx-${tools.size}"
+                                val callId = b["id"]?.jsonPrimitive?.contentOrNull ?: "hist-tc-$idx-$bIdx"
                                 val name = b["name"]?.jsonPrimitive?.contentOrNull ?: "tool"
                                 val args = runCatching { b["arguments"]?.jsonObject }.getOrNull()
                                 val target = extractToolTarget(name, args)
                                 if (name == "read" && (target.endsWith("SKILL.md") || target.contains("/skills/"))) {
                                     val skillName = target.substringBeforeLast("/SKILL.md").substringAfterLast('/')
                                     if (skillName.isNotBlank()) {
-                                        skill = SkillTrigger(name = skillName, meta = "已加载", detail = target)
+                                        stepList.add(AssistantStep.Skill(SkillTrigger(name = skillName, meta = "已加载", detail = target)))
                                     }
                                 }
-                                tools.add(
-                                    ToolAction(
-                                        id = callId,
-                                        kind = name,
-                                        target = target,
-                                        stat = "完成",
-                                        detail = args?.toString()?.take(600) ?: "",
-                                        live = false,
+                                stepList.add(
+                                    AssistantStep.Tool(
+                                        ToolAction(
+                                            id = callId,
+                                            kind = name,
+                                            target = target,
+                                            stat = "完成",
+                                            detail = args?.toString()?.take(600) ?: "",
+                                            live = false,
+                                        ),
                                     ),
                                 )
                             }
@@ -871,21 +895,13 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                     }
 
                     val bodyText = textParts.joinToString("\n").trim()
-                    val thinkingText = thinkingParts.joinToString("\n").trim()
-                    if (bodyText.isNotEmpty() || thinkingText.isNotEmpty() || tools.isNotEmpty() || skill != null) {
+                    if (stepList.isNotEmpty()) {
                         val prev = result.lastOrNull()
                         if (prev != null && !prev.isUser) {
-                            val mergedThinking = when {
-                                thinkingText.isEmpty() -> prev.thinking
-                                prev.thinking == null -> ThinkingTrace(duration = "思考过程", live = false, text = thinkingText)
-                                else -> prev.thinking.copy(text = prev.thinking.text + "\n\n" + thinkingText)
-                            }
                             val mergedText = listOf(prev.text, bodyText).filter { it.isNotBlank() }.joinToString("\n\n")
                             result[result.lastIndex] = prev.copy(
                                 text = mergedText,
-                                thinking = mergedThinking,
-                                tools = prev.tools + tools,
-                                skill = skill ?: prev.skill,
+                                steps = prev.steps + stepList,
                             )
                         } else {
                             result.add(
@@ -893,9 +909,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                                     id = "hist-a-$idx",
                                     isUser = false,
                                     text = bodyText,
-                                    thinking = if (thinkingText.isNotEmpty()) ThinkingTrace(duration = "思考过程", live = false, text = thinkingText) else null,
-                                    tools = tools,
-                                    skill = skill,
+                                    steps = stepList,
                                 ),
                             )
                         }
@@ -905,17 +919,21 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                     val callId = m["toolCallId"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
                     val isError = m["isError"]?.jsonPrimitive?.booleanOrNull == true
                     val output = extractToolOutput(m)
-                    val lastIdx = result.indexOfLast { !it.isUser && it.tools.any { t -> t.id == callId } }
+                    val lastIdx = result.indexOfLast { msg ->
+                        !msg.isUser && msg.steps.any { it is AssistantStep.Tool && it.action.id == callId }
+                    }
                     if (lastIdx >= 0) {
                         val msg = result[lastIdx]
                         result[lastIdx] = msg.copy(
-                            tools = msg.tools.map { t ->
-                                if (t.id == callId) {
-                                    t.copy(
-                                        stat = if (isError) "失败" else "完成",
-                                        detail = if (output.isNotEmpty()) output.take(4000) else t.detail,
+                            steps = msg.steps.map { step ->
+                                if (step is AssistantStep.Tool && step.action.id == callId) {
+                                    step.copy(
+                                        action = step.action.copy(
+                                            stat = if (isError) "失败" else "完成",
+                                            detail = if (output.isNotEmpty()) output.take(4000) else step.action.detail,
+                                        ),
                                     )
-                                } else t
+                                } else step
                             },
                         )
                     }
@@ -981,6 +999,13 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun finalizeLiveThinking(steps: List<AssistantStep>, elapsed: String?): List<AssistantStep> =
+        steps.map { step ->
+            if (step is AssistantStep.Thinking && step.live) {
+                step.copy(live = false, duration = elapsed ?: step.duration)
+            } else step
+        }
+
     private fun applyPiRpcEvent(ev: JsonObject) {
         when (ev["type"]?.jsonPrimitive?.content) {
             "agent_end", "turn_end" -> {
@@ -990,13 +1015,12 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                     val list = cur.messages.toMutableList()
                     val last = list.lastOrNull()
                     if (last != null && !last.isUser) {
-                        val fixedThinking = last.thinking?.let { t ->
-                            if (t.live) t.copy(live = false, duration = elapsed ?: t.duration) else t
+                        val fixedSteps = finalizeLiveThinking(last.steps, elapsed).map { step ->
+                            if (step is AssistantStep.Tool && step.action.live) {
+                                step.copy(action = step.action.copy(live = false, stat = if (step.action.stat == "运行中") "完成" else step.action.stat))
+                            } else step
                         }
-                        val fixedTools = last.tools.map { tool ->
-                            if (tool.live) tool.copy(live = false, stat = if (tool.stat == "运行中") "完成" else tool.stat) else tool
-                        }
-                        list[list.lastIndex] = last.copy(thinking = fixedThinking, tools = fixedTools)
+                        list[list.lastIndex] = last.copy(steps = fixedSteps)
                     }
                     cur.copy(isStreaming = false, messages = list)
                 }
@@ -1020,17 +1044,18 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 val evType = ame["type"]?.jsonPrimitive?.contentOrNull ?: return
                 when (evType) {
                     "thinking_start" -> {
-                        if (thinkingStartMs == 0L) thinkingStartMs = System.currentTimeMillis()
+                        val prevElapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
+                        thinkingStartMs = System.currentTimeMillis()
                         updateLiveStatus("正在思考…")
                         updateLastAssistant { msg ->
-                            val existing = msg.thinking
-                            msg.copy(
-                                thinking = ThinkingTrace(
-                                    duration = existing?.duration ?: "思考中",
-                                    live = true,
-                                    text = existing?.text ?: "",
-                                ),
+                            val closed = finalizeLiveThinking(msg.steps, prevElapsed)
+                            val newStep = AssistantStep.Thinking(
+                                id = "th-${System.currentTimeMillis()}-${closed.size}",
+                                duration = "思考中",
+                                live = true,
+                                text = "",
                             )
+                            msg.copy(steps = closed + newStep)
                         }
                     }
                     "thinking_delta" -> {
@@ -1038,14 +1063,24 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                         if (thinkingStartMs == 0L) thinkingStartMs = System.currentTimeMillis()
                         val elapsed = formatElapsed(System.currentTimeMillis() - thinkingStartMs)
                         updateLastAssistant { msg ->
-                            val prev = msg.thinking?.text ?: ""
-                            msg.copy(
-                                thinking = ThinkingTrace(
+                            val steps = msg.steps.toMutableList()
+                            val lastStep = steps.lastOrNull()
+                            if (lastStep is AssistantStep.Thinking && lastStep.live) {
+                                steps[steps.lastIndex] = lastStep.copy(
                                     duration = elapsed,
-                                    live = true,
-                                    text = prev + delta,
-                                ),
-                            )
+                                    text = lastStep.text + delta,
+                                )
+                            } else {
+                                steps.add(
+                                    AssistantStep.Thinking(
+                                        id = "th-${System.currentTimeMillis()}-${steps.size}",
+                                        duration = elapsed,
+                                        live = true,
+                                        text = delta,
+                                    ),
+                                )
+                            }
+                            msg.copy(steps = steps)
                         }
                     }
                     "thinking_end" -> {
@@ -1053,15 +1088,14 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                         val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else "0.1s"
                         thinkingStartMs = 0L
                         updateLastAssistant { msg ->
-                            val prevText = msg.thinking?.text ?: ""
-                            val resolved = if (!finalContent.isNullOrEmpty() && prevText.isEmpty()) finalContent else prevText
-                            msg.copy(
-                                thinking = ThinkingTrace(
-                                    duration = elapsed,
-                                    live = false,
-                                    text = resolved,
-                                ),
-                            )
+                            val steps = msg.steps.toMutableList()
+                            val idx = steps.indexOfLast { it is AssistantStep.Thinking && it.live }
+                            if (idx >= 0) {
+                                val curTh = steps[idx] as AssistantStep.Thinking
+                                val resolved = if (!finalContent.isNullOrEmpty() && curTh.text.isEmpty()) finalContent else curTh.text
+                                steps[idx] = curTh.copy(duration = elapsed, live = false, text = resolved)
+                            }
+                            msg.copy(steps = steps)
                         }
                     }
                     "text_start" -> {
@@ -1069,10 +1103,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                         thinkingStartMs = 0L
                         updateLiveStatus("正在回复…")
                         updateLastAssistant { msg ->
-                            val fixedThinking = msg.thinking?.let { t ->
-                                if (t.live) t.copy(live = false, duration = elapsed ?: t.duration) else t
-                            }
-                            msg.copy(thinking = fixedThinking)
+                            msg.copy(steps = finalizeLiveThinking(msg.steps, elapsed))
                         }
                     }
                     "text_delta" -> {
@@ -1080,10 +1111,15 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                         val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
                         if (thinkingStartMs > 0L) thinkingStartMs = 0L
                         updateLastAssistant { msg ->
-                            val fixedThinking = msg.thinking?.let { t ->
-                                if (t.live) t.copy(live = false, duration = elapsed ?: t.duration) else t
+                            val steps = finalizeLiveThinking(msg.steps, elapsed).toMutableList()
+                            val lastStep = steps.lastOrNull()
+                            if (lastStep is AssistantStep.Text) {
+                                steps[steps.lastIndex] = lastStep.copy(text = lastStep.text + delta)
+                            } else {
+                                steps.add(AssistantStep.Text(delta))
                             }
-                            msg.copy(text = msg.text + delta, thinking = fixedThinking)
+                            val combinedText = steps.filterIsInstance<AssistantStep.Text>().joinToString("\n\n") { it.text }
+                            msg.copy(text = combinedText, steps = steps)
                         }
                     }
                     else -> {
@@ -1096,13 +1132,16 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 val toolName = ev["toolName"]?.jsonPrimitive?.contentOrNull ?: "tool"
                 val args = ev["args"]?.jsonObject
                 val target = extractToolTarget(toolName, args)
+                val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
+                if (thinkingStartMs > 0L) thinkingStartMs = 0L
                 updateLiveStatus("执行 $toolName…")
                 updateLastAssistant { msg ->
+                    val steps = finalizeLiveThinking(msg.steps, elapsed).toMutableList()
                     val isSkill = toolName == "read" && (target.endsWith("SKILL.md") || target.contains("/skills/"))
                     val skillName = target.substringBeforeLast("/SKILL.md").substringAfterLast('/')
-                    val nextSkill = if (isSkill && skillName.isNotBlank()) {
-                        SkillTrigger(name = skillName, meta = "已加载", detail = target)
-                    } else msg.skill
+                    if (isSkill && skillName.isNotBlank()) {
+                        steps.add(AssistantStep.Skill(SkillTrigger(name = skillName, meta = "已加载", detail = target)))
+                    }
                     val action = ToolAction(
                         id = toolCallId,
                         kind = toolName,
@@ -1111,7 +1150,8 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                         detail = args?.toString()?.take(600) ?: "",
                         live = true,
                     )
-                    msg.copy(tools = msg.tools + action, skill = nextSkill)
+                    steps.add(AssistantStep.Tool(action))
+                    msg.copy(steps = steps)
                 }
             }
             "tool_execution_update" -> {
@@ -1119,10 +1159,12 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 val partial = extractToolOutput(ev["partialResult"]?.jsonObject)
                 if (partial.isEmpty()) return
                 updateLastAssistant { msg ->
-                    val updated = msg.tools.map { t ->
-                        if (t.id == toolCallId) t.copy(detail = partial.take(4000)) else t
+                    val updated = msg.steps.map { step ->
+                        if (step is AssistantStep.Tool && step.action.id == toolCallId) {
+                            step.copy(action = step.action.copy(detail = partial.take(4000)))
+                        } else step
                     }
-                    msg.copy(tools = updated)
+                    msg.copy(steps = updated)
                 }
             }
             "tool_execution_end" -> {
@@ -1136,16 +1178,18 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                     else -> "完成"
                 }
                 updateLastAssistant { msg ->
-                    val updated = msg.tools.map { t ->
-                        if (t.id == toolCallId) {
-                            t.copy(
-                                live = false,
-                                stat = statLabel,
-                                detail = if (output.isNotEmpty()) output.take(4000) else t.detail,
+                    val updated = msg.steps.map { step ->
+                        if (step is AssistantStep.Tool && step.action.id == toolCallId) {
+                            step.copy(
+                                action = step.action.copy(
+                                    live = false,
+                                    stat = statLabel,
+                                    detail = if (output.isNotEmpty()) output.take(4000) else step.action.detail,
+                                ),
                             )
-                        } else t
+                        } else step
                     }
-                    msg.copy(tools = updated)
+                    msg.copy(steps = updated)
                 }
             }
         }

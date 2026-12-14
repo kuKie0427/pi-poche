@@ -124,6 +124,13 @@ data class SubagentItem(
     val tools: List<ToolAction> = emptyList(),
 )
 
+sealed interface AssistantStep {
+    data class Thinking(val id: String, val duration: String, val live: Boolean, val text: String) : AssistantStep
+    data class Skill(val skill: SkillTrigger) : AssistantStep
+    data class Tool(val action: ToolAction) : AssistantStep
+    data class Text(val text: String) : AssistantStep
+}
+
 data class ChatMessage(
     val id: String,
     val entryId: String? = null,
@@ -134,5 +141,6 @@ data class ChatMessage(
     val skill: SkillTrigger? = null,
     val subagents: List<SubagentItem> = emptyList(),
     val tools: List<ToolAction> = emptyList(),
+    val steps: List<AssistantStep> = emptyList(),
     val previews: List<InlinePreview> = emptyList(),
 )

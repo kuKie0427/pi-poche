@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -41,9 +42,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,6 +94,14 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    var draftField by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+    if (draftField.text != draft) {
+        draftField = TextFieldValue(draft, TextRange(draft.length))
+    }
+    fun setDraftAtEnd(next: String) {
+        draftField = TextFieldValue(next, TextRange(next.length))
+        onDraftChange(next)
+    }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showChangesDialog by remember { mutableStateOf(false) }
     var showModelDialog by remember { mutableStateOf(false) }
@@ -111,7 +122,7 @@ fun ChatScreen(
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             onUploadFileUri(uri) { ref ->
-                onDraftChange(if (draft.isBlank()) ref else "$draft $ref")
+                setDraftAtEnd(if (draft.isBlank()) ref else "$draft $ref")
             }
         }
     }
@@ -196,49 +207,70 @@ fun ChatScreen(
             ) {
                 if (showSlashMenu) {
                     val q = lastToken.drop(1).lowercase()
-                    val matched = slashCommands.filter { it.name.lowercase().contains(q) }.take(6)
+                    val matched = slashCommands.filter {
+                        q.isEmpty() || it.name.lowercase().contains(q) || it.description.lowercase().contains(q)
+                    }
                     if (matched.isNotEmpty()) {
-                        Column(
+                        LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(max = 210.dp)
                                 .padding(bottom = 6.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            matched.forEach { cmd ->
-                                Row(
+                            items(matched, key = { "${it.source}:${it.name}" }) { cmd ->
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
-                                            onDraftChange(draft.dropLast(lastToken.length) + "/${cmd.name} ")
+                                            setDraftAtEnd(draft.dropLast(lastToken.length) + "/${cmd.name} ")
                                         }
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Text("/${cmd.name}", fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                    Text(cmd.description, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = "/${cmd.name}",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (cmd.description.isNotBlank()) {
+                                        Text(
+                                            text = cmd.description.replace('\n', ' ').trim(),
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 } else if (showFileMenu && fileSuggestions.isNotEmpty()) {
-                    Column(
+                    LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(max = 200.dp)
                             .padding(bottom = 6.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        fileSuggestions.take(6).forEach { file ->
+                        items(fileSuggestions, key = { it }) { file ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
-                                        onDraftChange(draft.dropLast(lastToken.length) + "@$file ")
+                                        setDraftAtEnd(draft.dropLast(lastToken.length) + "@$file ")
                                     }
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                             ) {
@@ -362,8 +394,11 @@ fun ChatScreen(
                             )
                         }
                         BasicTextField(
-                            value = draft,
-                            onValueChange = onDraftChange,
+                            value = draftField,
+                            onValueChange = { tfv ->
+                                draftField = tfv
+                                if (tfv.text != draft) onDraftChange(tfv.text)
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             textStyle = TextStyle(
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -465,7 +500,9 @@ fun ChatScreen(
                             onClick = {
                                 if (showStop) onAbort()
                                 else if (draft.isNotBlank() || pendingImages.isNotEmpty()) {
-                                    onSend(draft.trim())
+                                    val toSend = draft.trim()
+                                    setDraftAtEnd("")
+                                    onSend(toSend)
                                 }
                             },
                             modifier = Modifier.size(34.dp),
@@ -511,8 +548,123 @@ fun ChatScreen(
                             }
                         }
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                            // 1. Thinking trace
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (msg.steps.isNotEmpty()) {
+                                msg.steps.forEachIndexed { sIdx, step ->
+                                    when (step) {
+                                        is AssistantStep.Thinking -> {
+                                            val initOpen = when (settings.thinkingPolicy) {
+                                                ExpandPolicy.ALWAYS_OPEN -> true
+                                                ExpandPolicy.ALWAYS_COLLAPSED -> false
+                                                ExpandPolicy.LIVE_ONLY -> step.live
+                                            }
+                                            var open by remember(step.id, settings.thinkingPolicy, step.live) { mutableStateOf(initOpen) }
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(
+                                                    text = if (step.live) "正在思考 ›" else "思考了 ${step.duration} ›",
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontSize = 12.sp,
+                                                    modifier = Modifier.clickable { open = !open },
+                                                )
+                                                AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                                                    Text(
+                                                        text = step.text,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        fontSize = 12.5.sp,
+                                                        lineHeight = 20.sp,
+                                                        modifier = Modifier.padding(start = 12.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        is AssistantStep.Skill -> {
+                                            val skill = step.skill
+                                            var open by remember("${msg.id}-sk-$sIdx", settings.skillPolicy) {
+                                                mutableStateOf(settings.skillPolicy == ExpandPolicy.ALWAYS_OPEN)
+                                            }
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .background(Color(0x1CD4B48C))
+                                                        .clickable { open = !open }
+                                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text("✦ ${skill.name}  ${skill.meta}", fontSize = 12.sp, color = Color(0xFFB48C5E))
+                                                }
+                                                AnimatedVisibility(open) {
+                                                    Text(
+                                                        text = skill.detail,
+                                                        fontSize = 12.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                            .padding(10.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        is AssistantStep.Tool -> {
+                                            val tool = step.action
+                                            val initOpen = when (settings.toolPolicy) {
+                                                ExpandPolicy.ALWAYS_OPEN -> true
+                                                ExpandPolicy.ALWAYS_COLLAPSED -> false
+                                                ExpandPolicy.LIVE_ONLY -> tool.live
+                                            }
+                                            var open by remember(tool.id.ifEmpty { "${msg.id}-t-$sIdx" }, settings.toolPolicy, tool.live) { mutableStateOf(initOpen) }
+                                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(7.dp))
+                                                        .clickable { open = !open }
+                                                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        text = "${tool.kind}  ${tool.target}",
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontSize = 12.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Text(tool.stat, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                AnimatedVisibility(open) {
+                                                    val detailMod = if (settings.codeWrap) {
+                                                        Modifier.fillMaxWidth()
+                                                    } else {
+                                                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(start = 16.dp)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                            .padding(10.dp),
+                                                    ) {
+                                                        Text(tool.detail, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = detailMod)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        is AssistantStep.Text -> {
+                                            if (step.text.isNotBlank()) {
+                                                MarkdownText(
+                                                    markdown = step.text,
+                                                    fontSize = bodyFontSize,
+                                                    codeWrap = settings.codeWrap,
+                                                    onClickFileRef = onClickFileRef,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                            // 1. Legacy Thinking trace
                             msg.thinking?.let { thinking ->
                                 val initOpen = when (settings.thinkingPolicy) {
                                     ExpandPolicy.ALWAYS_OPEN -> true
@@ -667,6 +819,7 @@ fun ChatScreen(
                                     }
                                 }
                             }
+                            }
 
                             // 5. Inline Previews (File / Image / Localhost WebView)
                             msg.previews.forEach { preview ->
@@ -731,9 +884,9 @@ fun ChatScreen(
                                 }
                             }
 
-                            // 6. Rich Markdown Body + compact icon footer tightly grouped
+                            // 6. Rich Markdown Body (legacy when steps is empty) + compact icon footer tightly grouped
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                if (msg.text.isNotBlank()) {
+                                if (msg.steps.isEmpty() && msg.text.isNotBlank()) {
                                     MarkdownText(
                                         markdown = msg.text,
                                         fontSize = bodyFontSize,
