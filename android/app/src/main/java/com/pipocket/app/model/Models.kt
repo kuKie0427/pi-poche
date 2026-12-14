@@ -97,6 +97,7 @@ data class SkillTrigger(
 )
 
 data class ToolAction(
+    val id: String = "",
     val kind: String, // read | edit | bash
     val target: String,
     val stat: String,

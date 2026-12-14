@@ -585,23 +585,207 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
         tps = o["tps"]?.jsonPrimitive?.doubleOrNull,
     )
 
+    private var thinkingStartMs: Long = 0L
+
+    private fun formatElapsed(ms: Long): String {
+        val safe = ms.coerceAtLeast(0L)
+        return if (safe >= 1000L) String.format("%.1fs", safe / 1000.0) else "${safe}ms"
+    }
+
+    private fun extractToolOutput(obj: JsonObject?): String {
+        if (obj == null) return ""
+        val contentArr = obj["content"]?.jsonArray ?: return ""
+        return contentArr.mapNotNull { el ->
+            el.jsonObject["text"]?.jsonPrimitive?.contentOrNull
+        }.joinToString("\n").trim()
+    }
+
+    private fun extractToolTarget(toolName: String, args: JsonObject?): String {
+        if (args == null) return toolName
+        val preferredKeys = when (toolName) {
+            "bash" -> listOf("command")
+            "read", "write", "edit" -> listOf("path", "file_path")
+            "grep", "find", "ls" -> listOf("pattern", "path", "glob")
+            else -> listOf("path", "command", "query", "url", "name")
+        }
+        for (k in preferredKeys) {
+            val v = args[k]?.jsonPrimitive?.contentOrNull
+            if (!v.isNullOrBlank()) return v.lineSequence().firstOrNull()?.take(80) ?: v.take(80)
+        }
+        return args.values.firstOrNull()?.jsonPrimitive?.contentOrNull?.take(80) ?: toolName
+    }
+
+    private fun updateLastAssistant(transform: (ChatMessage) -> ChatMessage) {
+        _ui.update { cur ->
+            val list = cur.messages.toMutableList()
+            val last = list.lastOrNull()
+            if (last != null && !last.isUser) {
+                list[list.lastIndex] = transform(last)
+            } else {
+                list.add(transform(ChatMessage(id = "a-${System.currentTimeMillis()}", isUser = false, text = "")))
+            }
+            cur.copy(messages = list)
+        }
+    }
+
     private fun applyPiRpcEvent(ev: JsonObject) {
         when (ev["type"]?.jsonPrimitive?.content) {
             "agent_end", "turn_end" -> {
-                _ui.update { it.copy(isStreaming = false) }
-                RelayForegroundService.notifyAlert(getApplication(), "Pi Pocket", "当前轮次已完成")
-            }
-            "message_update" -> {
-                val delta = ev["assistantMessageEvent"]?.jsonObject?.get("delta")?.jsonPrimitive?.contentOrNull ?: return
+                val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
+                thinkingStartMs = 0L
                 _ui.update { cur ->
                     val list = cur.messages.toMutableList()
                     val last = list.lastOrNull()
                     if (last != null && !last.isUser) {
-                        list[list.lastIndex] = last.copy(text = last.text + delta)
-                    } else {
-                        list.add(ChatMessage(id = "a-${System.currentTimeMillis()}", isUser = false, text = delta))
+                        val fixedThinking = last.thinking?.let { t ->
+                            if (t.live) t.copy(live = false, duration = elapsed ?: t.duration) else t
+                        }
+                        val fixedTools = last.tools.map { tool ->
+                            if (tool.live) tool.copy(live = false, stat = if (tool.stat == "运行中") "完成" else tool.stat) else tool
+                        }
+                        list[list.lastIndex] = last.copy(thinking = fixedThinking, tools = fixedTools)
                     }
-                    cur.copy(messages = list)
+                    cur.copy(isStreaming = false, messages = list)
+                }
+                RelayForegroundService.notifyAlert(getApplication(), "Pi Poche", "当前轮次已完成")
+            }
+            "thinking_level_changed" -> {
+                val level = ev["level"]?.jsonPrimitive?.contentOrNull ?: return
+                _ui.update { cur ->
+                    cur.copy(
+                        telemetry = cur.telemetry.copy(thinkingLevel = level),
+                        activeSession = cur.activeSession?.copy(thinkingLevel = level),
+                    )
+                }
+            }
+            "message_update" -> {
+                val ame = ev["assistantMessageEvent"]?.jsonObject ?: return
+                val evType = ame["type"]?.jsonPrimitive?.contentOrNull ?: return
+                when (evType) {
+                    "thinking_start" -> {
+                        if (thinkingStartMs == 0L) thinkingStartMs = System.currentTimeMillis()
+                        updateLastAssistant { msg ->
+                            val existing = msg.thinking
+                            msg.copy(
+                                thinking = ThinkingTrace(
+                                    duration = existing?.duration ?: "思考中",
+                                    live = true,
+                                    text = existing?.text ?: "",
+                                ),
+                            )
+                        }
+                    }
+                    "thinking_delta" -> {
+                        val delta = ame["delta"]?.jsonPrimitive?.contentOrNull ?: return
+                        if (thinkingStartMs == 0L) thinkingStartMs = System.currentTimeMillis()
+                        val elapsed = formatElapsed(System.currentTimeMillis() - thinkingStartMs)
+                        updateLastAssistant { msg ->
+                            val prev = msg.thinking?.text ?: ""
+                            msg.copy(
+                                thinking = ThinkingTrace(
+                                    duration = elapsed,
+                                    live = true,
+                                    text = prev + delta,
+                                ),
+                            )
+                        }
+                    }
+                    "thinking_end" -> {
+                        val finalContent = ame["content"]?.jsonPrimitive?.contentOrNull
+                        val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else "0.1s"
+                        thinkingStartMs = 0L
+                        updateLastAssistant { msg ->
+                            val prevText = msg.thinking?.text ?: ""
+                            val resolved = if (!finalContent.isNullOrEmpty() && prevText.isEmpty()) finalContent else prevText
+                            msg.copy(
+                                thinking = ThinkingTrace(
+                                    duration = elapsed,
+                                    live = false,
+                                    text = resolved,
+                                ),
+                            )
+                        }
+                    }
+                    "text_start" -> {
+                        val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
+                        thinkingStartMs = 0L
+                        updateLastAssistant { msg ->
+                            val fixedThinking = msg.thinking?.let { t ->
+                                if (t.live) t.copy(live = false, duration = elapsed ?: t.duration) else t
+                            }
+                            msg.copy(thinking = fixedThinking)
+                        }
+                    }
+                    "text_delta" -> {
+                        val delta = ame["delta"]?.jsonPrimitive?.contentOrNull ?: return
+                        val elapsed = if (thinkingStartMs > 0L) formatElapsed(System.currentTimeMillis() - thinkingStartMs) else null
+                        if (thinkingStartMs > 0L) thinkingStartMs = 0L
+                        updateLastAssistant { msg ->
+                            val fixedThinking = msg.thinking?.let { t ->
+                                if (t.live) t.copy(live = false, duration = elapsed ?: t.duration) else t
+                            }
+                            msg.copy(text = msg.text + delta, thinking = fixedThinking)
+                        }
+                    }
+                    else -> {
+                        // Ignore toolcall_start/toolcall_delta/toolcall_end/text_end/start/done/error raw deltas
+                    }
+                }
+            }
+            "tool_execution_start" -> {
+                val toolCallId = ev["toolCallId"]?.jsonPrimitive?.contentOrNull ?: "tc-${System.currentTimeMillis()}"
+                val toolName = ev["toolName"]?.jsonPrimitive?.contentOrNull ?: "tool"
+                val args = ev["args"]?.jsonObject
+                val target = extractToolTarget(toolName, args)
+                updateLastAssistant { msg ->
+                    val isSkill = toolName == "read" && (target.endsWith("SKILL.md") || target.contains("/skills/"))
+                    val skillName = target.substringBeforeLast("/SKILL.md").substringAfterLast('/')
+                    val nextSkill = if (isSkill && skillName.isNotBlank()) {
+                        SkillTrigger(name = skillName, meta = "已加载", detail = target)
+                    } else msg.skill
+                    val action = ToolAction(
+                        id = toolCallId,
+                        kind = toolName,
+                        target = target,
+                        stat = "运行中",
+                        detail = args?.toString()?.take(600) ?: "",
+                        live = true,
+                    )
+                    msg.copy(tools = msg.tools + action, skill = nextSkill)
+                }
+            }
+            "tool_execution_update" -> {
+                val toolCallId = ev["toolCallId"]?.jsonPrimitive?.contentOrNull ?: return
+                val partial = extractToolOutput(ev["partialResult"]?.jsonObject)
+                if (partial.isEmpty()) return
+                updateLastAssistant { msg ->
+                    val updated = msg.tools.map { t ->
+                        if (t.id == toolCallId) t.copy(detail = partial.take(4000)) else t
+                    }
+                    msg.copy(tools = updated)
+                }
+            }
+            "tool_execution_end" -> {
+                val toolCallId = ev["toolCallId"]?.jsonPrimitive?.contentOrNull ?: return
+                val isError = ev["isError"]?.jsonPrimitive?.booleanOrNull == true
+                val durationMs = ev["durationMs"]?.jsonPrimitive?.longOrNull
+                val output = extractToolOutput(ev["result"]?.jsonObject)
+                val statLabel = when {
+                    isError -> "失败"
+                    durationMs != null -> formatElapsed(durationMs)
+                    else -> "完成"
+                }
+                updateLastAssistant { msg ->
+                    val updated = msg.tools.map { t ->
+                        if (t.id == toolCallId) {
+                            t.copy(
+                                live = false,
+                                stat = statLabel,
+                                detail = if (output.isNotEmpty()) output.take(4000) else t.detail,
+                            )
+                        } else t
+                    }
+                    msg.copy(tools = updated)
                 }
             }
         }
