@@ -118,6 +118,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 _ui.update { it.copy(connectionState = conn) }
                 if (conn == ConnectionState.CONNECTED) {
                     browseDirectory(_ui.value.currentFsPath)
+                    loadAllSessions()
                     _ui.value.projects.forEach { loadSessions(it) }
                 }
             }
@@ -216,6 +217,12 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
     fun browseDirectory(path: String) {
         _ui.update { it.copy(currentFsPath = path) }
         sendCmd("fs_list") { put("path", path) }
+    }
+
+    fun loadAllSessions() {
+        sendCmd("sessions_list") {
+            put("workspacePath", "*")
+        }
     }
 
     fun loadSessions(workspacePath: String) {
@@ -471,6 +478,7 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 val wsPath = obj["workspacePath"]?.jsonPrimitive?.content ?: return
                 val list = obj["sessions"]?.jsonArray?.mapNotNull { el ->
                     val o = el.jsonObject
+                    val updatedMs = o["updatedAt"]?.jsonPrimitive?.longOrNull
                     SessionSummaryItem(
                         id = o["id"]?.jsonPrimitive?.content ?: return@mapNotNull null,
                         sessionFile = o["sessionFile"]?.jsonPrimitive?.contentOrNull,
@@ -478,12 +486,24 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                         workspacePath = o["workspacePath"]?.jsonPrimitive?.content ?: wsPath,
                         model = o["model"]?.jsonPrimitive?.contentOrNull ?: "default",
                         thinkingLevel = o["thinkingLevel"]?.jsonPrimitive?.contentOrNull ?: "medium",
+                        updatedLabel = formatRelativeTime(updatedMs),
                         fromTerminal = o["source"]?.jsonPrimitive?.content == "terminal",
                         lockedByTerminal = o["lockedByOtherProcess"]?.jsonPrimitive?.booleanOrNull ?: false,
                     )
                 } ?: emptyList()
-                _ui.update { cur ->
-                    cur.copy(sessionsByProject = cur.sessionsByProject + (wsPath to list))
+                if (wsPath == "*") {
+                    val grouped = list.groupBy { it.workspacePath }
+                    _ui.update { cur ->
+                        val mergedProjects = (cur.projects + grouped.keys).distinct()
+                        cur.copy(
+                            projects = mergedProjects,
+                            sessionsByProject = cur.sessionsByProject + grouped,
+                        )
+                    }
+                } else {
+                    _ui.update { cur ->
+                        cur.copy(sessionsByProject = cur.sessionsByProject + (wsPath to list))
+                    }
                 }
             }
             "session_ready" -> {
@@ -588,6 +608,18 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
                 val ev = obj["event"]?.jsonObject ?: return
                 applyPiRpcEvent(ev)
             }
+        }
+    }
+
+    private fun formatRelativeTime(epochMs: Long?): String {
+        if (epochMs == null || epochMs <= 0L) return "刚刚"
+        val diffSec = ((System.currentTimeMillis() - epochMs) / 1000L).coerceAtLeast(0L)
+        return when {
+            diffSec < 60 -> "刚刚"
+            diffSec < 3600 -> "${diffSec / 60} 分钟前"
+            diffSec < 86400 -> "${diffSec / 3600} 小时前"
+            diffSec < 86400 * 7 -> "${diffSec / 86400} 天前"
+            else -> java.text.SimpleDateFormat("MM-dd", java.util.Locale.getDefault()).format(java.util.Date(epochMs))
         }
     }
 

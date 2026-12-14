@@ -33,60 +33,122 @@ function encodePiSessionDir(workspacePath: string): string {
   return `--${normalized}--`;
 }
 
+function parseSessionSummaryFromFile(
+  fullPath: string,
+  fallbackWorkspacePath: string,
+  activeSessionIds: Set<string>,
+): SessionSummary | null {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(fullPath);
+  } catch {
+    return null;
+  }
+
+  const fileBase = path.basename(fullPath, '.jsonl');
+  let id = fileBase;
+  let workspacePath = fallbackWorkspacePath;
+  let title = '';
+  let explicitName = '';
+  let model: string | undefined;
+  let thinkingLevel: string | undefined;
+
+  try {
+    const lines = fs.readFileSync(fullPath, 'utf8').split('\n').slice(0, 40);
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (parsed.type === 'session') {
+        if (typeof parsed.id === 'string' && parsed.id) id = parsed.id;
+        if (typeof parsed.cwd === 'string' && parsed.cwd) workspacePath = parsed.cwd;
+      }
+      if (parsed.type === 'model_change' && typeof parsed.modelId === 'string') {
+        model = parsed.modelId;
+      }
+      if (parsed.type === 'thinking_level_change' && typeof parsed.thinkingLevel === 'string') {
+        thinkingLevel = parsed.thinkingLevel;
+      }
+      if (parsed.type === 'session_info' && typeof parsed.name === 'string' && parsed.name.trim()) {
+        explicitName = parsed.name.trim();
+      }
+      if (typeof parsed.sessionName === 'string' && parsed.sessionName.trim()) {
+        explicitName = parsed.sessionName.trim();
+      }
+      if (!title && parsed.type === 'message' && parsed.message?.role === 'user') {
+        const content = parsed.message.content;
+        if (typeof content === 'string' && content.trim()) {
+          title = content.trim().replace(/\s+/g, ' ').slice(0, 40);
+        } else if (Array.isArray(content)) {
+          const txt = content.find((c: any) => c?.type === 'text' && typeof c.text === 'string')?.text;
+          if (txt && txt.trim()) {
+            title = String(txt).trim().replace(/\s+/g, ' ').slice(0, 40);
+          }
+        }
+      }
+    }
+  } catch {
+    // Fallback to filename
+  }
+
+  if (!workspacePath) return null;
+  const resolvedTitle = explicitName || title || '历史会话';
+  const isManagedByDaemon = activeSessionIds.has(id) || activeSessionIds.has(fileBase);
+  const lockedByOtherProcess = !isManagedByDaemon && Date.now() - stat.mtimeMs < 15_000;
+
+  return {
+    id,
+    sessionFile: fullPath,
+    title: resolvedTitle,
+    workspacePath,
+    model,
+    thinkingLevel,
+    updatedAt: stat.mtimeMs,
+    source: isManagedByDaemon ? 'daemon' : 'terminal',
+    lockedByOtherProcess,
+  };
+}
+
 export function listLocalPiSessions(workspacePath: string, activeSessionIds: Set<string>): SessionSummary[] {
   const piSessionsRoot = path.join(os.homedir(), '.pi', 'agent', 'sessions');
+  if (!fs.existsSync(piSessionsRoot)) return [];
+
+  const summaries: SessionSummary[] = [];
+
+  if (!workspacePath || workspacePath === '*') {
+    let dirs: fs.Dirent[] = [];
+    try {
+      dirs = fs.readdirSync(piSessionsRoot, { withFileTypes: true }).filter((d) => d.isDirectory());
+    } catch {
+      return [];
+    }
+    for (const d of dirs) {
+      const wsDir = path.join(piSessionsRoot, d.name);
+      let files: string[] = [];
+      try {
+        files = fs.readdirSync(wsDir).filter((f) => f.endsWith('.jsonl'));
+      } catch {
+        continue;
+      }
+      for (const file of files) {
+        const summary = parseSessionSummaryFromFile(path.join(wsDir, file), '', activeSessionIds);
+        if (summary) summaries.push(summary);
+      }
+    }
+    return summaries.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 80);
+  }
+
   const wsDir = path.join(piSessionsRoot, encodePiSessionDir(workspacePath));
   if (!fs.existsSync(wsDir)) return [];
 
   const files = fs.readdirSync(wsDir).filter((f) => f.endsWith('.jsonl'));
-  const summaries: SessionSummary[] = [];
-
   for (const file of files) {
-    const fullPath = path.join(wsDir, file);
-    const stat = fs.statSync(fullPath);
-    const id = file.replace(/\.jsonl$/, '');
-    let title = id;
-    try {
-      const firstLines = fs.readFileSync(fullPath, 'utf8').split('\n').slice(0, 12);
-      for (const line of firstLines) {
-        if (!line.trim()) continue;
-        const parsed = JSON.parse(line) as any;
-        if (parsed.sessionName) {
-          title = parsed.sessionName;
-          break;
-        }
-        if (parsed.type === 'message' && parsed.message?.role === 'user') {
-          const content = parsed.message.content;
-          if (typeof content === 'string') {
-            title = content.slice(0, 36);
-            break;
-          }
-          if (Array.isArray(content)) {
-            const txt = content.find((c: any) => c.type === 'text')?.text;
-            if (txt) {
-              title = String(txt).slice(0, 36);
-              break;
-            }
-          }
-        }
-      }
-    } catch {
-      // Fallback to filename
-    }
-
-    const isManagedByDaemon = activeSessionIds.has(id);
-    // Heuristic: recently modified (<15s) and not managed by daemon -> likely open in local terminal
-    const lockedByOtherProcess = !isManagedByDaemon && Date.now() - stat.mtimeMs < 15_000;
-
-    summaries.push({
-      id,
-      sessionFile: fullPath,
-      title,
-      workspacePath,
-      updatedAt: stat.mtimeMs,
-      source: isManagedByDaemon ? 'daemon' : 'terminal',
-      lockedByOtherProcess,
-    });
+    const summary = parseSessionSummaryFromFile(path.join(wsDir, file), workspacePath, activeSessionIds);
+    if (summary) summaries.push(summary);
   }
 
   return summaries.sort((a, b) => b.updatedAt - a.updatedAt);
