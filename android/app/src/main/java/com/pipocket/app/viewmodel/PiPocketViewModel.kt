@@ -969,10 +969,16 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
 
     private fun extractToolOutput(obj: JsonObject?): String {
         if (obj == null) return ""
-        val contentArr = obj["content"]?.jsonArray ?: return ""
+        val contentArr = obj["content"] as? JsonArray ?: return ""
         return contentArr.mapNotNull { el ->
-            el.jsonObject["text"]?.jsonPrimitive?.contentOrNull
+            ((el as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull
         }.joinToString("\n").trim()
+    }
+
+    private fun jsonElementToSummary(el: JsonElement?): String? = when (el) {
+        is JsonPrimitive -> el.contentOrNull
+        is JsonArray -> el.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.joinToString(", ").takeIf { it.isNotBlank() }
+        else -> null
     }
 
     private fun extractToolTarget(toolName: String, args: JsonObject?): String {
@@ -981,13 +987,18 @@ class PiPocketViewModel(application: Application) : AndroidViewModel(application
             "bash" -> listOf("command")
             "read", "write", "edit" -> listOf("path", "file_path")
             "grep", "find", "ls" -> listOf("pattern", "path", "glob")
-            else -> listOf("path", "command", "query", "url", "name")
+            "outline" -> listOf("paths", "path")
+            else -> listOf("path", "paths", "command", "query", "url", "name", "to")
         }
         for (k in preferredKeys) {
-            val v = args[k]?.jsonPrimitive?.contentOrNull
+            val v = jsonElementToSummary(args[k])
             if (!v.isNullOrBlank()) return v.lineSequence().firstOrNull()?.take(80) ?: v.take(80)
         }
-        return args.values.firstOrNull()?.jsonPrimitive?.contentOrNull?.take(80) ?: toolName
+        for (el in args.values) {
+            val v = jsonElementToSummary(el)
+            if (!v.isNullOrBlank()) return v.lineSequence().firstOrNull()?.take(80) ?: v.take(80)
+        }
+        return toolName
     }
 
     private fun updateLastAssistant(transform: (ChatMessage) -> ChatMessage) {

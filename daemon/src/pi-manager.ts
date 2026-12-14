@@ -83,12 +83,21 @@ function parseSessionSummaryFromFile(
       }
       if (!title && parsed.type === 'message' && parsed.message?.role === 'user') {
         const content = parsed.message.content;
+        let raw = '';
         if (typeof content === 'string' && content.trim()) {
-          title = content.trim().replace(/\s+/g, ' ').slice(0, 40);
+          raw = content.trim();
         } else if (Array.isArray(content)) {
           const txt = content.find((c: any) => c?.type === 'text' && typeof c.text === 'string')?.text;
-          if (txt && txt.trim()) {
-            title = String(txt).trim().replace(/\s+/g, ' ').slice(0, 40);
+          if (txt && txt.trim()) raw = String(txt).trim();
+        }
+        if (raw) {
+          const skillMatch = raw.match(/^<skill\s+name="([^"]+)"[^>]*>[\s\S]*?<\/skill>\s*([\s\S]*)$/);
+          if (skillMatch) {
+            const extra = skillMatch[2]?.trim().replace(/\s+/g, ' ');
+            title = extra ? `/skill:${skillMatch[1]} ${extra}`.slice(0, 40) : `/skill:${skillMatch[1]}`;
+          } else {
+            const openSkill = raw.match(/^<skill\s+name="([^"]+)"/);
+            title = openSkill ? `/skill:${openSkill[1]}` : raw.replace(/\s+/g, ' ').slice(0, 40);
           }
         }
       }
@@ -109,7 +118,7 @@ function parseSessionSummaryFromFile(
     workspacePath,
     model,
     thinkingLevel,
-    updatedAt: stat.mtimeMs,
+    updatedAt: Math.floor(stat.mtimeMs),
     source: isManagedByDaemon ? 'daemon' : 'terminal',
     lockedByOtherProcess,
   };
